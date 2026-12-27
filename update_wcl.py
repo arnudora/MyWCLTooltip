@@ -24,10 +24,10 @@ ZONES = {3002: "hyjal", 3003: "barrow", 3001: "onyxia"}
 # 레이드별 포인트 배분 비율
 ZONE_WEIGHT = {3002: 0.5, 3003: 0.3, 3001: 0.2}
 BOSS_COUNT = {3002: 13, 3003: 9}  # 올스타 값을 따로 받는 레이드와 보스 수
-LISTS_DB = 150          # 한 번 실행할 때 특성별 순위 목록에 쓰는 DB 포인트 (100명에 1포인트)
+LISTS_DB = 205          # 한 번 실행할 때 특성별 순위 목록에 쓰는 DB 포인트 (100명에 1포인트)
 TOP_DAYS = 7            # 전 세계 1위 기록을 다시 받는 간격
 HEALERS = {"Priest-Holy", "Priest-Discipline", "Druid-Restoration", "Shaman-Restoration", "Paladin-Holy"}
-LOOKUPS_PER_RUN = 10    # 한 번 실행할 때 받는 올스타 값의 수
+LOOKUPS_PER_RUN = 4    # 한 번 실행할 때 받는 올스타 값의 수
 FIRST_LOOKUPS = 30      # 추정에 쓸 값이 모자랄 때
 LOOKUP_BATCH = 10
 LOOKUP_COST = 5         # 올스타 값 하나에 드는 DB 포인트
