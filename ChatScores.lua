@@ -10,26 +10,11 @@ local ZONES = {
     { key = "onyxia", label = "오" },
 }
 
--- 직업별 특성 트리 순서대로
-local SPECS = {
-    WARRIOR = { "무전", "분전", "방전" },
-    PALADIN = { "신기", "보기", "징기" },
-    HUNTER  = { "야냥", "격냥", "생냥" },
-    ROGUE   = { "암살", "전투", "잠행" },
-    PRIEST  = { "수사", "신사", "암사" },
-    SHAMAN  = { "정술", "고술", "복술" },
-    MAGE    = { "비법", "화법", "냉법" },
-    WARLOCK = { "고흑", "악흑", "파흑" },
-    DRUID   = { "조드", "야드", "회드" },
-}
-
 -- "774암사". 특성을 모르면 "GS774"
 local function GetGear(guid)
-    local saved = GearscoreForeverDB -- Gearscore_Forever가 기록한, 살펴봤거나 공유받은 유저
-    local player = saved and saved.players and saved.players[guid]
-    if not player or not player.s then return nil end
-    local spec = SPECS[player.c] and SPECS[player.c][player.tr] -- tr: 점수를 가장 많이 준 트리
-    return spec and player.s .. spec or "GS" .. player.s
+    local score, spec = ns.GetGearAndSpec(guid)
+    if not score then return nil end
+    return spec and score .. spec or "GS" .. score
 end
 
 local function GetParses(name)
