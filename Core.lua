@@ -54,9 +54,9 @@ function ns.GetGearAndSpec(guid)
 end
 
 local ZONES_ORDER = {
-    { key = "hyjal",  label = "WCL 하이잘" },
+    { key = "onyxia", label = "WCL 오닉시아" },
     { key = "barrow", label = "WCL 지하굴" },
-    { key = "onyxia", label = "WCL 오닉시아" }
+    { key = "hyjal",  label = "WCL 하이잘" },
 }
 
 -- 전투/인스턴스 중에는 클라이언트가 값을 숨길(secret) 수 있고, 숨겨진 값을 비교하면 오류가 난다
