@@ -1,5 +1,5 @@
 import os
-import time
+import json
 import requests
 
 CLIENT_ID = os.environ["WCL_CLIENT_ID"]
@@ -14,7 +14,6 @@ session.headers.update({
     "Accept": "application/json"
 })
 
-# 1. 인증 토큰 발급
 token_res = session.post(
     TOKEN_URL,
     auth=(CLIENT_ID, CLIENT_SECRET),
@@ -23,91 +22,16 @@ token_res = session.post(
 access_token = token_res.json()["access_token"]
 api_headers = {"Authorization": f"Bearer {access_token}"}
 
-# 2. 타겟 레이드(Hyjal Summit = 3002, Barrow Deeps = 3003) 보스 목록 조회
-TARGET_ZONE_ID = 3002
-
-zones_query = """
-query($zoneId: Int) {
-  worldData {
-    zone(id: $zoneId) {
-      name
-      encounters {
-        id
-        name
-      }
-    }
-  }
-}
-"""
-zone_res = session.post(
-    FOREVER_API_URL,
-    json={"query": zones_query, "variables": {"zoneId": TARGET_ZONE_ID}},
-    headers=api_headers
-).json()
-
-zone_info = zone_res.get("data", {}).get("worldData", {}).get("zone", {})
-encounters = zone_info.get("encounters", [])
-print(f"대상 레이드: {zone_info.get('name')} (보스 {len(encounters)}마리)")
-
-# 3. 보스별 상위 랭킹 수집 (serverRegion 필터 제거)
-player_boss_scores = {}
-
+# Bandalar (ID: 3337) 랭킹 응답 구조 1회 확인
 rank_query = """
-query($encId: Int, $page: Int) {
+query {
   worldData {
-    encounter(id: $encId) {
-      characterRankings(page: $page)
+    encounter(id: 3337) {
+      characterRankings(page: 1)
     }
   }
 }
 """
-
-for enc in encounters:
-    enc_id = enc["id"]
-    page = 1
-    while page <= 5:  # 보스당 상위 500명(5페이지) 수집
-        res = session.post(
-            FOREVER_API_URL,
-            json={"query": rank_query, "variables": {"encId": enc_id, "page": page}},
-            headers=api_headers
-        ).json()
-
-        if "errors" in res:
-            print("API 에러 발생:", res["errors"][0]["message"])
-            break
-
-        enc_data = res.get("data", {}).get("worldData", {}).get("encounter")
-        if not enc_data or not enc_data.get("characterRankings"):
-            break
-
-        rank_obj = enc_data["characterRankings"]
-        rankings = rank_obj.get("rankings", [])
-        if not rankings:
-            break
-
-        for entry in rankings:
-            name = entry.get("name")
-            score = entry.get("rankPercent")
-            if name and score is not None:
-                if name not in player_boss_scores:
-                    player_boss_scores[name] = {}
-                prev = player_boss_scores[name].get(enc_id, 0)
-                if score > prev:
-                    player_boss_scores[name][enc_id] = score
-
-        if not rank_obj.get("hasMorePages"):
-            break
-        page += 1
-        time.sleep(0.2)
-
-# 4. Data.lua 파일 생성
-if player_boss_scores:
-    with open("Data.lua", "w", encoding="utf-8") as f:
-        f.write("MyWCLData = {\n")
-        for name, scores_dict in sorted(player_boss_scores.items()):
-            avg_score = sum(scores_dict.values()) / len(scores_dict)
-            f.write(f'    ["{name}"] = {avg_score:.1f},\n')
-        f.write("}\n")
-    print(f"총 {len(player_boss_scores)}명의 데이터 저장 완료!")
-else:
-    print("수집된 데이터가 없습니다.")
+res = session.post(FOREVER_API_URL, json={"query": rank_query}, headers=api_headers).json()
+print("=== 실제 응답 구조 ===")
+print(json.dumps(res, ensure_ascii=False)[:1500])
