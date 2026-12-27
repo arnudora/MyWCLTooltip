@@ -179,6 +179,7 @@ end
 
 local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
 
+local LEVEL = LEVEL or "레벨"
 local NPC_LEVEL_PATTERN = "^" .. LEVEL .. " (%S+)%s*(.*)$" -- "55", "야수"
 local NPC_GUIDS = { Creature = true, Vehicle = true, Pet = true }
 
