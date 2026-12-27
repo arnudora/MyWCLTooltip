@@ -38,7 +38,7 @@ jobs:
       - name: Commit and push Data.lua
         run: |
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@https://github.com"
+          git config user.email "41898282+github-actions[bot]@https://github.com"
           git add Data.lua
           git commit -m "Auto-update WCL Data" || exit 0
           git push
