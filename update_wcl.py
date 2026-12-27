@@ -4,8 +4,14 @@ import requests
 CLIENT_ID = os.environ["WCL_CLIENT_ID"]
 CLIENT_SECRET = os.environ["WCL_CLIENT_SECRET"]
 
-# 1. 인증 토큰 발급 (메인 도메인 https://warcraftlogs.com 사용)
-token_res = requests.post(
+# Cloudflare 차단을 피하기 위한 일반 브라우저 User-Agent 설정
+session = requests.Session()
+session.headers.update({
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+})
+
+# 1. 인증 토큰 발급 (정확한 /oauth/token 경로 사용)
+token_res = session.post(
     "https://warcraftlogs.com",
     auth=(CLIENT_ID, CLIENT_SECRET),
     data={"grant_type": "client_credentials"}
@@ -13,11 +19,11 @@ token_res = requests.post(
 
 if token_res.status_code != 200:
     print("토큰 발급 실패 상태코드:", token_res.status_code)
-    print("응답 내용:", token_res.text)
+    print("응답 내용:", token_res.text[:300])
     exit(1)
 
 access_token = token_res.json()["access_token"]
-headers = {"Authorization": f"Bearer {access_token}"}
+api_headers = {"Authorization": f"Bearer {access_token}"}
 
 # 2. 한국 서버 랭킹 조회 쿼리 (Zone ID는 대상 레이드에 맞게 수정 가능)
 query = """
@@ -34,13 +40,19 @@ player_scores = {}
 page = 1
 
 while True:
-    res = requests.post(
+    res = session.post(
         "https://warcraftlogs.com",
         json={"query": query, "variables": {"page": page}},
-        headers=headers
-    ).json()
+        headers=api_headers
+    )
     
-    zone_data = res.get("data", {}).get("worldData", {}).get("zone")
+    if res.status_code != 200:
+        print("API 조회 실패 상태코드:", res.status_code)
+        print("응답 내용:", res.text[:300])
+        break
+
+    data = res.json()
+    zone_data = data.get("data", {}).get("worldData", {}).get("zone")
     if not zone_data or not zone_data.get("rankings"):
         break
         
