@@ -3,7 +3,7 @@ name: Update WCL Data
 on:
   schedule:
     - cron: '15 0 * * *'  # 한국시간 09:15 (지하굴 3003 + 오닉시아 3001 동시 수집)
-    - cron: '15 2 * * *'  # 한국시간 11:15 (하이잘 산 3002 수집)
+    - cron: '15 1 * * *'  # 한국시간 10:15 (하이잘 산 3002 수집)
   workflow_dispatch:
     inputs:
       zone_id:
