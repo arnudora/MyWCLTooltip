@@ -52,6 +52,8 @@ RANK_QUERY = ("query($e:Int,$p:Int,$m:CharacterRankingMetricType,$r:String){ %s 
               "{ characterRankings(page:$p, metric:$m, serverRegion:$r) } } }" % RATE)
 SPEC_RANK_QUERY = ("query($e:Int,$c:String,$s:String,$r:String){ %s worldData { encounter(id:$e) "
                    "{ characterRankings(page:1, metric:dps, className:$c, specName:$s, serverRegion:$r) } } }" % RATE)
+TABLE_QUERY = ("query($c:String){ %s reportData { report(code:$c) { table(dataType:DamageDone, encounterID:3337, "
+               "killType:Kills, startTime:0, endTime:99999999) } } }" % RATE)
 REPORT_QUERY = ("query($c:String){ %s reportData { report(code:$c) "
                 "{ rankings(compare:Rankings, timeframe:Historical) } } }" % RATE)
 
@@ -411,6 +413,18 @@ def measure_costs(client, state):
             costs[label] = {"error": str(e)[:150]}
         client.query("{ %s }" % RATE)
         costs[label]["db"] = round(client.rate["databasePointsSpentThisHour"] - before, 2)
+    code = next((c for c, item in state["queue"].items() if item[0] == 3002), None)
+    if code:
+        before = client.rate["databasePointsSpentThisHour"]
+        points = client.spent
+        try:
+            table = client.query(TABLE_QUERY, c=code)["reportData"]["report"]["table"]["data"]
+            costs["table"] = {"rows": len(table.get("entries") or []), "time": table.get("totalTime")}
+        except (ApiError, KeyError, TypeError, AttributeError) as e:
+            costs["table"] = {"error": str(e)[:150]}
+        client.query("{ %s }" % RATE)
+        costs["table"]["db"] = round(client.rate["databasePointsSpentThisHour"] - before, 2)
+        costs["table"]["points"] = round(client.spent - points, 2)
     state["costs"] = costs
     print("::notice title=COST::%s" % json.dumps(costs, ensure_ascii=False))
 
