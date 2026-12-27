@@ -41,7 +41,7 @@ PAGES_PER_RUN = 90      # 한 번 실행할 때 훑는 랭킹 페이지 수
 POINT_RESERVE = 80      # 남은 포인트가 이보다 적으면 중단 (로그 1개가 수십 포인트일 수 있음)
 DB_RESERVE = 10
 MAX_SECONDS = 20 * 60
-MAX_WAIT = 10 * 60      # 한도 초기화가 이 시간 안이면 기다렸다가 수집
+MAX_WAIT = 30 * 60      # 한도 초기화가 이 시간 안이면 기다렸다가 수집 (update.yml의 40분 제한보다 짧게)
 STATE_FILE = "state.json"
 DATA_FILE = "Data.lua"
 
