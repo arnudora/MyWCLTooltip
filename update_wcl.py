@@ -277,7 +277,8 @@ def apply_report(state, rankings):
 
 
 def pick_lookups(state):
-    """올스타 값이 없는 사람부터, 그다음은 오래된 것부터. 새로 받을 사람은 골고루 섞고 두 레이드를 번갈아 고른다."""
+    """값을 받은 뒤 보스 기록이 오른 사람, 아직 값이 없는 사람, 오래된 값 순서로 고른다.
+    새로 받을 사람은 골고루 섞고 두 레이드를 번갈아 고른다."""
     today = int(time.time() // 86400)
     count = LOOKUPS_PER_RUN if can_estimate(state) else FIRST_LOOKUPS
     picks = []
@@ -286,9 +287,16 @@ def pick_lookups(state):
         for name, zones in state["chars"].items():
             if zones.get(str(zone_id)):
                 star = state["stars"].get(name, {}).get(str(zone_id))
-                if not star or today - star[1] >= LOOKUP_DAYS:
-                    zone_picks.append((star[1] if star else 0, zlib.crc32(name.encode()), name, zone_id))
-        picks += [(old, i, name, zone_id) for i, (old, _, name, zone_id) in enumerate(sorted(zone_picks))]
+                if not star:
+                    order = 1
+                elif today > star[1] and zone_total(zones, zone_id) > star[2] + 0.01:
+                    order = 0  # 같은 날 여러 번 묻지는 않는다
+                elif today - star[1] >= LOOKUP_DAYS:
+                    order = star[1]
+                else:
+                    continue
+                zone_picks.append((order, zlib.crc32(name.encode()), name, zone_id))
+        picks += [(order, i, name, zone_id) for i, (order, _, name, zone_id) in enumerate(sorted(zone_picks))]
     return [(name, zone_id, "dps") for _, _, name, zone_id in sorted(picks)[:count]]
 
 
