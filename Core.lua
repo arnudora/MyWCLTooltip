@@ -33,12 +33,12 @@ local SPECS = {
     DRUID   = { "조드", "야드", "회드" },
 }
 
--- Gearscore_Forever가 기록한(살펴봤거나 공유받은) 유저의 점수와 특성. 모르면 nil
+-- Gearscore_Forever가 기록한(살펴봤거나 공유받은) 유저의 점수, 특성, 직업("PRIEST"). 모르면 nil
 function ns.GetGearAndSpec(guid)
     local saved = GearscoreForeverDB
     local player = saved and saved.players and saved.players[guid]
     if not player then return nil end
-    return player.s, SPECS[player.c] and SPECS[player.c][player.tr] -- tr: 점수를 가장 많이 준 트리
+    return player.s, SPECS[player.c] and SPECS[player.c][player.tr], player.c -- tr: 점수를 가장 많이 준 트리
 end
 
 local ZONES_ORDER = {

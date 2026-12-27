@@ -12,9 +12,9 @@ local ZONES = {
 
 -- "774암사". 특성을 모르면 "GS774"
 local function GetGear(guid)
-    local score, spec = ns.GetGearAndSpec(guid)
+    local score, spec, class = ns.GetGearAndSpec(guid)
     if not score then return nil end
-    return spec and score .. spec or "GS" .. score
+    return spec and score .. RAID_CLASS_COLORS[class]:WrapTextInColorCode(spec) or "GS" .. score
 end
 
 local function GetParses(name)
