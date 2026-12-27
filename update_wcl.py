@@ -24,7 +24,7 @@ access_token = token_res.json()["access_token"]
 api_headers = {"Authorization": f"Bearer {access_token}"}
 
 # 2. 타겟 레이드(Hyjal Summit = 3002, Barrow Deeps = 3003) 보스 목록 조회
-TARGET_ZONE_ID = 3002  # Hyjal Summit (Barrow Deeps를 원하시면 3003으로 변경)
+TARGET_ZONE_ID = 3002
 
 zones_query = """
 query($zoneId: Int) {
@@ -49,14 +49,14 @@ zone_info = zone_res.get("data", {}).get("worldData", {}).get("zone", {})
 encounters = zone_info.get("encounters", [])
 print(f"대상 레이드: {zone_info.get('name')} (보스 {len(encounters)}마리)")
 
-# 3. 보스별 상위 랭킹 수집 (포인트 절약을 위해 보스당 최대 5페이지=500명까지 수집)
+# 3. 보스별 상위 랭킹 수집 (serverRegion 필터 제거)
 player_boss_scores = {}
 
 rank_query = """
 query($encId: Int, $page: Int) {
   worldData {
     encounter(id: $encId) {
-      characterRankings(serverRegion: "KR", page: $page)
+      characterRankings(page: $page)
     }
   }
 }
@@ -65,7 +65,7 @@ query($encId: Int, $page: Int) {
 for enc in encounters:
     enc_id = enc["id"]
     page = 1
-    while page <= 5:  # 포인트 초과 방지를 위해 보스당 5페이지 제한
+    while page <= 5:  # 보스당 상위 500명(5페이지) 수집
         res = session.post(
             FOREVER_API_URL,
             json={"query": rank_query, "variables": {"encId": enc_id, "page": page}},
@@ -110,4 +110,4 @@ if player_boss_scores:
         f.write("}\n")
     print(f"총 {len(player_boss_scores)}명의 데이터 저장 완료!")
 else:
-    print("수집된 데이터가 없습니다. (포인트 충전 대기 또는 serverRegion 확인 필요)")
+    print("수집된 데이터가 없습니다.")
