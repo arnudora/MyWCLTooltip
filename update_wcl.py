@@ -24,7 +24,10 @@ ZONES = {3002: "hyjal", 3003: "barrow", 3001: "onyxia"}
 # 레이드별 포인트 배분 비율
 ZONE_WEIGHT = {3002: 0.5, 3003: 0.3, 3001: 0.2}
 BOSS_COUNT = {3002: 13, 3003: 9}  # 올스타 값을 따로 받는 레이드와 보스 수
-LOOKUPS_PER_RUN = 20    # 한 번 실행할 때 받는 올스타 값의 수
+LISTS_DB = 150          # 한 번 실행할 때 특성별 순위 목록에 쓰는 DB 포인트 (100명에 1포인트)
+TOP_DAYS = 7            # 전 세계 1위 기록을 다시 받는 간격
+HEALERS = {"Priest-Holy", "Priest-Discipline", "Druid-Restoration", "Shaman-Restoration", "Paladin-Holy"}
+LOOKUPS_PER_RUN = 10    # 한 번 실행할 때 받는 올스타 값의 수
 FIRST_LOOKUPS = 30      # 추정에 쓸 값이 모자랄 때
 LOOKUP_BATCH = 10
 LOOKUP_COST = 5         # 올스타 값 하나에 드는 DB 포인트
@@ -50,10 +53,8 @@ RATE = ("rateLimitData { limitPerHour pointsSpentThisHour "
 ZONE_QUERY = "query($z:Int){ %s worldData { zone(id:$z) { encounters { id } } } }" % RATE
 RANK_QUERY = ("query($e:Int,$p:Int,$m:CharacterRankingMetricType,$r:String){ %s worldData { encounter(id:$e) "
               "{ characterRankings(page:$p, metric:$m, serverRegion:$r) } } }" % RATE)
-SPEC_RANK_QUERY = ("query($e:Int,$c:String,$s:String,$r:String){ %s worldData { encounter(id:$e) "
-                   "{ characterRankings(page:1, metric:dps, className:$c, specName:$s, serverRegion:$r) } } }" % RATE)
-TABLE_QUERY = ("query($c:String){ %s reportData { report(code:$c) { table(dataType:DamageDone, encounterID:3337, "
-               "killType:Kills, startTime:0, endTime:99999999) } } }" % RATE)
+SPEC_RANK_QUERY = ("query($e:Int,$c:String,$s:String,$r:String,$m:CharacterRankingMetricType,$p:Int){ %s worldData { "
+                   "encounter(id:$e) { characterRankings(page:$p, metric:$m, className:$c, specName:$s, serverRegion:$r) } } }" % RATE)
 REPORT_QUERY = ("query($c:String){ %s reportData { report(code:$c) "
                 "{ rankings(compare:Rankings, timeframe:Historical) } } }" % RATE)
 
@@ -136,7 +137,7 @@ class Client:
 
 
 def load_state():
-    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "costs": {}}
+    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "lists": {}, "tops": {}}
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
             state.update(json.load(f))
@@ -154,7 +155,7 @@ def save_state(state):
     def dump(x):
         return json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = ['{\n"cursor":%d' % state["cursor"]]
-    for section in ("chars", "costs", "done", "points", "queue", "runs", "stars"):
+    for section in ("chars", "done", "lists", "points", "queue", "runs", "stars", "tops"):
         rows = ",\n".join("%s:%s" % (dump(k), dump(v)) for k, v in sorted(state[section].items()))
         out.append(',\n"%s":{\n%s\n}' % (section, rows))
     out.append("\n}\n")
@@ -266,8 +267,10 @@ def keep_run(state, c, enc, pct):
     amount = c.get("amount")
     if isinstance(amount, (int, float)) and c.get("class") and c.get("spec"):
         runs = state["runs"].setdefault(c["name"], {}).setdefault("%s-%s" % (c["class"], c["spec"]), {})
-        if amount > runs.get(enc, [0])[0]:
-            runs[enc] = [round(amount, 1), pct]
+        old = runs.get(enc)
+        amount = round(amount, 1)
+        if not old or amount > old[0] or (amount == old[0] and old[1] is None):
+            runs[enc] = [amount, pct]
 
 
 def keep_points(state, name, zone_id, char):
@@ -395,50 +398,59 @@ def read_reports(client, state, counts):
         print("로그 %s: DB %.1f" % (code, client.rate["databasePointsSpentThisHour"]))
 
 
-def measure_costs(client, state):
-    """특성별 순위 한 페이지가 DB 포인트를 얼마나 쓰는지 한 번만 잰다. 싸면 로그 대신 이 목록으로 모은다."""
-    if state["costs"]:
-        return
-    costs = {}
-    for label, region in (("world", None), ("kr", REGION)):
-        client.query("{ %s }" % RATE)
-        before = client.rate["databasePointsSpentThisHour"]
-        try:
-            block = client.query(SPEC_RANK_QUERY, e=3337, c="Shaman", s="Enhancement", r=region)
-            block = block["worldData"]["encounter"]["characterRankings"]
-            rows = block.get("rankings") or []
-            first = {k: rows[0].get(k) for k in ("amount", "class", "spec")} if rows else str(block)[:150]
-            costs[label] = {"rows": len(rows), "more": block.get("hasMorePages"), "first": first}
-        except (ApiError, KeyError, TypeError, AttributeError) as e:
-            costs[label] = {"error": str(e)[:150]}
-        client.query("{ %s }" % RATE)
-        costs[label]["db"] = round(client.rate["databasePointsSpentThisHour"] - before, 2)
-    code = next((c for c, item in state["queue"].items() if item[0] == 3002), None)
-    if code:
-        before = client.rate["databasePointsSpentThisHour"]
-        points = client.spent
-        try:
-            table = client.query(TABLE_QUERY, c=code)["reportData"]["report"]["table"]["data"]
-            costs["table"] = {"rows": len(table.get("entries") or []), "time": table.get("totalTime")}
-        except (ApiError, KeyError, TypeError, AttributeError) as e:
-            costs["table"] = {"error": str(e)[:150]}
-        client.query("{ %s }" % RATE)
-        costs["table"]["db"] = round(client.rate["databasePointsSpentThisHour"] - before, 2)
-        costs["table"]["points"] = round(client.spent - points, 2)
-    state["costs"] = costs
-    print("::notice title=COST::%s" % json.dumps(costs, ensure_ascii=False))
+def spec_page(client, boss, spec, region, page):
+    class_name, spec_name = spec.split("-")
+    block = client.query(SPEC_RANK_QUERY, e=int(boss), c=class_name, s=spec_name, r=region, p=page,
+                         m="hps" if spec in HEALERS else "dps")["worldData"]["encounter"]["characterRankings"]
+    if not isinstance(block, dict) or block.get("error"):
+        raise ApiError("순위 목록 응답 이상: %s" % str(block)[:200])
+    return block.get("rankings") or [], bool(block.get("hasMorePages"))
+
+
+def read_lists(client, state, counts):
+    """보스와 특성마다 전 세계 1위 기록과 KR 유저 전원의 최고 기록을 받는다. 오래된 목록부터."""
+    today = int(time.time() // 86400)
+    specs = sorted({spec for runs in state["runs"].values() for spec in runs})
+    bosses = sorted({(list(ZONES).index(int(z)), b) for zones in state["chars"].values() for z in zones
+                     if int(z) in ZONES for b in zones[z]})
+    units = []
+    for zone_order, boss in bosses:
+        for spec in specs:
+            day, page = state["lists"].get(boss + "|" + spec, [0, 1])
+            if day < today or page > 1:
+                units.append((day, zone_order, boss, spec, page))
+    start = client.rate["databasePointsSpentThisHour"]
+    for _, _, boss, spec, page in sorted(units):
+        key = boss + "|" + spec
+        more = True
+        while more:
+            if client.rate["databasePointsSpentThisHour"] - start >= LISTS_DB:
+                return
+            top = state["tops"].get(key)
+            if not top or today - top[1] >= TOP_DAYS:
+                rows, _ = spec_page(client, boss, spec, None, 1)
+                state["tops"][key] = [round(rows[0]["amount"], 1) if rows else 0, today]
+            rows, more = spec_page(client, boss, spec, REGION, page)
+            counts["pages"] += 1
+            for c in rows:
+                if c.get("name"):
+                    keep_run(state, c, boss, None)
+            page += 1
+            more = more and page <= MAX_PAGE
+            # 도중에 멈추면 다음 실행에서 이 쪽부터 잇는다
+            state["lists"][key] = [state["lists"].get(key, [0])[0], page] if more else [today, 1]
 
 
 def main():
     state = load_state()
     before = len(state["chars"])
-    counts = {"reports": 0, "failed": 0, "stars": 0}
+    counts = {"reports": 0, "failed": 0, "stars": 0, "pages": 0}
     error = stars_db = None
     client = Client()
     try:
         client.wait_for_reset()
-        measure_costs(client, state)
         read_stars(client, state, counts)
+        read_lists(client, state, counts)
         stars_db = client.rate["databasePointsSpentThisHour"]
         if len(state["queue"]) < QUEUE_ENOUGH:
             discover(client, state)
@@ -458,6 +470,8 @@ def main():
     summary = "로그 %d개 처리, 실패 %d개, 유저 %d명(+%d) [%s], 대기 %d개, 종료: %s, 사용량 %s" % (
         counts["reports"], counts["failed"], total, total - before, per_zone, len(state["queue"]), stop, client.rate)
     print("::notice title=WCL::" + summary)
+    print("::notice title=LISTS::순위 목록 %d쪽, 끝난 목록 %d개, 기록이 있는 유저 %d명" % (
+        counts["pages"], sum(v[0] > 0 for v in state["lists"].values()), len(state["runs"])))
     if stars_db is not None and counts["reports"]:
         print("::notice title=REPORT COST::로그 하나에 DB %.2f" % (
             (client.rate["databasePointsSpentThisHour"] - stars_db) / counts["reports"]))
