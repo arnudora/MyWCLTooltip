@@ -2,7 +2,10 @@
 
 1) 보스별 KR 랭킹 페이지에서 로그(report) 코드를 찾는다. (1페이지 = 100명, 약 1포인트)
 2) 로그의 rankings를 조회해 공대원 전원의 공식 rankPercent를 받는다. (전 세계 같은 특성 기준)
-3) 캐릭터별로 보스마다 최고 퍼센트를 state.json에 쌓고, 레이드별 평균을 Data.lua에 쓴다.
+3) 캐릭터별로 보스마다 최고 퍼센트를 state.json에 쌓는다.
+4) 사이트의 "All Stars" 순위 퍼센트(레이드 총점의 석차)는 한 명씩만 조회할 수 있어서 매번 조금씩 받는다.
+   아직 못 받은 사람은 보스 기록이 비슷한 사람들의 실제 값으로 추정한다. (Data.lua에서 이름 뒤에 Est)
+   보스가 하나뿐인 오닉시아는 보스 퍼센트가 곧 올스타 퍼센트라서 그대로 쓴다.
 
 API 한도는 시간당 일반 1000 / DB 250포인트다. 한도 직전에 멈추고 다음 실행에서 이어간다.
 """
@@ -11,13 +14,24 @@ import math
 import os
 import sys
 import time
+import zlib
 
 import requests
 
 REGION = "KR"
+SERVER = "pvp"
 ZONES = {3002: "hyjal", 3003: "barrow", 3001: "onyxia"}
 # 레이드별 포인트 배분 비율
 ZONE_WEIGHT = {3002: 0.5, 3003: 0.3, 3001: 0.2}
+BOSS_COUNT = {3002: 13, 3003: 9}  # 올스타 값을 따로 받는 레이드와 보스 수
+LOOKUPS_PER_RUN = 20    # 한 번 실행할 때 받는 올스타 값의 수
+FIRST_LOOKUPS = 44      # 추정에 쓸 값이 모자랄 때는 한도를 여기에 다 쓴다
+LOOKUP_BATCH = 10
+LOOKUP_COST = 5         # 올스타 값 하나에 드는 DB 포인트
+LOOKUP_DAYS = 7         # 이보다 오래된 올스타 값은 다시 받는다
+HEALER_SPECS = {"Holy", "Discipline", "Restoration"}
+NEIGHBORS = 9           # 추정할 때 참고하는 사람 수
+MIN_SAMPLES = 12        # 실제 값이 이보다 적으면 추정하지 않는다
 MAX_PAGE = 20           # API가 허용하는 최대 랭킹 페이지
 PAGES_PER_RUN = 90      # 한 번 실행할 때 훑는 랭킹 페이지 수
 POINT_RESERVE = 80      # 남은 포인트가 이보다 적으면 중단 (로그 1개가 수십 포인트일 수 있음)
@@ -117,7 +131,7 @@ class Client:
 
 
 def load_state():
-    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}}
+    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}}
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
             state.update(json.load(f))
@@ -135,7 +149,7 @@ def save_state(state):
     def dump(x):
         return json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = ['{\n"cursor":%d' % state["cursor"]]
-    for section in ("chars", "done", "queue"):
+    for section in ("chars", "done", "queue", "stars"):
         rows = ",\n".join("%s:%s" % (dump(k), dump(v)) for k, v in sorted(state[section].items()))
         out.append(',\n"%s":{\n%s\n}' % (section, rows))
     out.append("\n}\n")
@@ -146,18 +160,58 @@ def lua_string(s):
     return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ").replace("\r", " ")
 
 
+def zone_total(zones, zone_id):
+    """안 잡은 보스를 0점으로 친 레이드 평균. 비슷한 사람을 찾는 기준이다."""
+    return sum(zones.get(str(zone_id), {}).values()) / BOSS_COUNT[zone_id]
+
+
+def get_samples(state, zone_id):
+    """실제 올스타 값을 받은 사람들: [(받을 때의 평균, 올스타 퍼센트)]"""
+    return sorted((s[2], s[0]) for s in (z.get(str(zone_id)) for z in state["stars"].values())
+                  if s and s[0] is not None and s[2] > 0)
+
+
+def can_estimate(state):
+    return all(len(get_samples(state, zone_id)) >= MIN_SAMPLES for zone_id in BOSS_COUNT)
+
+
+def estimate(samples, total):
+    """평균이 가장 가까운 사람들의 올스타 퍼센트를 평균 낸다."""
+    near = sorted(samples, key=lambda s: abs(s[0] - total))[:NEIGHBORS]
+    return sum(s[1] for s in near) / len(near)
+
+
+def estimate_error(samples):
+    """각자를 빼고 나머지로 추정했을 때의 오차(중간값)"""
+    errors = sorted(abs(estimate(samples[:i] + samples[i + 1:], t) - p) for i, (t, p) in enumerate(samples))
+    return errors[len(errors) // 2]
+
+
+def zone_scores(state):
+    """{이름: {키: 퍼센트}}. 추정한 값은 키 뒤에 Est가 붙는다."""
+    result = {}
+    for zone_id, key in ZONES.items():
+        samples = get_samples(state, zone_id) if zone_id in BOSS_COUNT else []
+        for name, zones in state["chars"].items():
+            scores = zones.get(str(zone_id))
+            star = state["stars"].get(name, {}).get(str(zone_id))
+            if star and star[0] is not None:
+                result.setdefault(name, {})[key] = star[0]
+            elif not scores:
+                continue
+            elif zone_id not in BOSS_COUNT:
+                result.setdefault(name, {})[key] = max(scores.values())
+            elif len(samples) >= MIN_SAMPLES:
+                result.setdefault(name, {})[key + "Est"] = estimate(samples, zone_total(zones, zone_id))
+    return result
+
+
 def write_data(state):
     lines = ["WCLTooltipData = {\n"]
-    for name, zones in sorted(state["chars"].items()):
-        parts = []
-        for zone_id, key in ZONES.items():
-            scores = list(zones.get(str(zone_id), {}).values())
-            if scores:
-                # 99.96이 100.0으로 보이지 않도록 버림
-                avg = math.floor(sum(scores) / len(scores) * 10 + 1e-6) / 10
-                parts.append("%s = %.1f" % (key, avg))
-        if parts:
-            lines.append("    [%s] = { %s },\n" % (lua_string(name), ", ".join(parts)))
+    for name, scores in sorted(zone_scores(state).items()):
+        # 99.96이 100.0으로 보이지 않도록 버림
+        parts = ["%s = %.1f" % (key, math.floor(pct * 10 + 1e-6) / 10) for key, pct in scores.items()]
+        lines.append("    [%s] = { %s },\n" % (lua_string(name), ", ".join(parts)))
     lines.append("}\n")
     write_atomic(DATA_FILE, lines)
     return len(lines) - 2
@@ -222,6 +276,61 @@ def apply_report(state, rankings):
     return last_fight
 
 
+def pick_lookups(state):
+    """올스타 값이 없는 사람부터, 그다음은 오래된 것부터. 새로 받을 사람은 골고루 섞고 두 레이드를 번갈아 고른다."""
+    today = int(time.time() // 86400)
+    count = LOOKUPS_PER_RUN if can_estimate(state) else FIRST_LOOKUPS
+    picks = []
+    for zone_id in BOSS_COUNT:
+        zone_picks = []
+        for name, zones in state["chars"].items():
+            if zones.get(str(zone_id)):
+                star = state["stars"].get(name, {}).get(str(zone_id))
+                if not star or today - star[1] >= LOOKUP_DAYS:
+                    zone_picks.append((star[1] if star else 0, zlib.crc32(name.encode()), name, zone_id))
+        picks += [(old, i, name, zone_id) for i, (old, _, name, zone_id) in enumerate(sorted(zone_picks))]
+    return [(name, zone_id, "dps") for _, _, name, zone_id in sorted(picks)[:count]]
+
+
+def best_star(ranking):
+    """zoneRankings 응답에서 총점이 가장 높은 특성: (특성, 퍼센트)"""
+    stars = [a for a in (ranking or {}).get("allStars") or [] if isinstance(a.get("rankPercent"), (int, float))]
+    if not stars:
+        return None, None
+    best = max(stars, key=lambda a: a.get("points") or 0)
+    return best.get("spec"), best["rankPercent"]
+
+
+def read_stars(client, state, counts):
+    """사이트의 올스타 퍼센트를 받는다. 힐러는 딜 기준으로 물었을 때 특성으로 알아채고 힐 기준으로 다시 묻는다."""
+    today = int(time.time() // 86400)
+    todo = pick_lookups(state)
+    while todo:
+        room = int((client.rate["databaseLimitPerHour"] - client.rate["databasePointsSpentThisHour"] - DB_RESERVE) // LOOKUP_COST)
+        batch, todo = todo[:min(room, LOOKUP_BATCH)], todo[min(room, LOOKUP_BATCH):]
+        if room < 1:
+            raise OutOfPoints("올스타 조회에 쓸 DB 포인트 없음")
+        fields = " ".join(
+            'c%d: character(name:%s, serverSlug:"%s", serverRegion:"%s") { zoneRankings(zoneID:%d, metric:%s) }'
+            % (i, json.dumps(name, ensure_ascii=False), SERVER, REGION, zone_id, metric)
+            for i, (name, zone_id, metric) in enumerate(batch))
+        try:
+            chars = client.query("{ characterData { %s } }" % fields)["characterData"]
+        except ApiError as e:  # 값 없음으로 적어 두고 LOOKUP_DAYS 뒤에 다시 묻는다
+            print("올스타 %d건 건너뜀: %s" % (len(batch), e))
+            chars = {}
+        client.query("{ %s }" % RATE)  # 방금 쓴 포인트까지 반영된 남은 한도
+        for i, (name, zone_id, metric) in enumerate(batch):
+            ranking = (chars.get("c%d" % i) or {}).get("zoneRankings")
+            spec, pct = best_star(ranking if isinstance(ranking, dict) else None)
+            if metric == "dps" and spec in HEALER_SPECS:
+                todo.append((name, zone_id, "hps"))
+                continue
+            total = round(zone_total(state["chars"][name], zone_id), 2)
+            state["stars"].setdefault(name, {})[str(zone_id)] = [None if pct is None else round(pct, 2), today, total]
+            counts["stars"] += 1
+
+
 def read_reports(client, state, counts):
     used = dict.fromkeys(ZONES, 0.0)
     while state["queue"]:
@@ -249,11 +358,12 @@ def read_reports(client, state, counts):
 def main():
     state = load_state()
     before = len(state["chars"])
-    counts = {"reports": 0, "failed": 0}
+    counts = {"reports": 0, "failed": 0, "stars": 0}
     error = None
     client = Client()
     try:
         client.wait_for_reset()
+        read_stars(client, state, counts)
         discover(client, state)
         read_reports(client, state, counts)
         stop = "대기 중인 로그를 모두 처리"
@@ -264,12 +374,18 @@ def main():
         stop = "오류"
     # 중간에 멈춰도 받은 결과는 모두 온전한 공식 값이므로 저장한다
     save_state(state)
-    total = write_data(state) if state["chars"] else 0
+    # 추정할 값이 모자라면 하이잘, 지하굴이 통째로 비므로 전에 만든 Data.lua를 그대로 둔다
+    total = write_data(state) if can_estimate(state) else before
     per_zone = ", ".join("%s %d명" % (key, sum(str(z) in c for c in state["chars"].values()))
                          for z, key in ZONES.items())
     summary = "로그 %d개 처리, 실패 %d개, 유저 %d명(+%d) [%s], 대기 %d개, 종료: %s, 사용량 %s" % (
         counts["reports"], counts["failed"], total, total - before, per_zone, len(state["queue"]), stop, client.rate)
     print("::notice title=WCL::" + summary)
+    for zone_id in BOSS_COUNT:
+        samples = get_samples(state, zone_id)
+        if len(samples) >= MIN_SAMPLES:
+            print("::notice title=ALLSTAR::%s 이번 실행 %d건, 실제 값 %d명, 추정 오차(중간값) %.1f" % (
+                ZONES[zone_id], counts["stars"], len(samples), estimate_error(samples)))
     if error:
         print("::error title=WCL::" + error)
         sys.exit(1)

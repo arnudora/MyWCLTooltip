@@ -144,8 +144,10 @@ local function AddWCLToTooltip(tooltip)
     -- 가장 긴 줄에 맞춰 "레이드 :"와 퍼센트 사이를 벌려 % 끝을 맞춘다
     local lines, widest = {}, 0
     for i, z in ipairs(ZONES_ORDER) do
-        local pct = data[z.key]
-        local line = { pct = pct, label = z.label .. " : ", value = pct and string.format("%.1f%%", pct) or "--.-%" }
+        -- Est가 붙은 값은 기록이 비슷한 사람들로 추정한 것이라 물결표를 붙인다
+        local pct = data[z.key] or data[z.key .. "Est"]
+        local value = pct and string.format("%s%.1f%%", data[z.key] and "" or "~", pct) or "--.-%"
+        local line = { pct = pct, label = z.label .. " : ", value = value }
         line.width = GetTextWidth(line.label) + GetTextWidth(line.value)
         widest = math.max(widest, line.width)
         lines[i] = line
