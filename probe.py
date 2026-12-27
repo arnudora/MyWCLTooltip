@@ -22,9 +22,26 @@ def ask(title, args):
     print("::notice title=%s::%s  RATE %s/%s" % (title, "  ##  ".join(out), r.get("pointsSpentThisHour"), r.get("databasePointsSpentThisHour")))
 ask("default", "")
 ask("hist-rankings", ", compare:Rankings, timeframe:Historical")
-ask("today-rankings", ", compare:Rankings, timeframe:Today")
 ask("dps", ", metric:dps")
 ask("hps", ", metric:hps")
 ask("parses", ", compare:Parses")
 ask("shadow", ", metric:dps, specName:\"Shadow\"")
-ask("allpart", ", metric:dps, partition:-1")
+import json
+names = sorted(json.load(open("state.json", encoding="utf-8"))["chars"])
+def batch(title, names, metric):
+    parts = " ".join('c%d: character(name:%s, serverSlug:"pvp", serverRegion:"KR") { %s }' % (i, json.dumps(n, ensure_ascii=False),
+        " ".join("z%d: zoneRankings(zoneID:%d%s)" % (z, z, metric) for z in (3002, 3003, 3001))) for i, n in enumerate(names))
+    before = dict(c.rate or {})
+    try:
+        d = c.query("{ %s characterData { %s } }" % (u.RATE, parts))["characterData"]
+    except Exception as e:
+        print("::notice title=%s::ERROR %s" % (title, str(e)[:600])); return
+    r = c.rate
+    row = []
+    for i, n in enumerate(names):
+        ch = d.get("c%d" % i)
+        row.append("%s %s" % (n, None if not ch else "/".join(str((ch["z%d" % z] or {}).get("bestPerformanceAverage"))[:5] + "(" + str((ch["z%d" % z] or {}).get("metric")) + ")" for z in (3002, 3003, 3001))))
+    print("::notice title=%s::cost %.2f points, %.2f db | %s" % (title, r["pointsSpentThisHour"] - before.get("pointsSpentThisHour", 0),
+        r["databasePointsSpentThisHour"] - before.get("databasePointsSpentThisHour", 0), "; ".join(row)))
+batch("batch10-default", names[100:110], "")
+batch("batch40-dps", names[200:240], ", metric:dps")
