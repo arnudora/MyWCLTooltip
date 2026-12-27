@@ -102,7 +102,7 @@ end
 
 ---------------------------------------------------------------------------
 -- 유저 툴팁을 이렇게 정리한다. 직업 줄과 진영 줄은 없앤다.
---   기루 사제 (GS774암사)
+--   기루 사제 (774암사)
 --   <길드명>
 --   얼라이언스 인간 레벨60 (진영에만 색)
 ---------------------------------------------------------------------------
@@ -161,11 +161,11 @@ local function SetLine(line, text)
     if line.lineIndex then _G["GameTooltipTextLeft" .. line.lineIndex]:SetText(text) end
 end
 
--- "기루 사제 (GS774암사)". 점수를 모르면 000, 특성을 모르면 직업. 바뀐 것이 없으면 false
+-- "기루 사제 (774암사)". 점수를 모르면 000, 특성을 모르면 직업. 바뀐 것이 없으면 false
 local function WriteName()
     local score, spec = ns.GetGearAndSpec(merged.guid)
     local class = merged.class.leftText
-    local text = merged.name.leftText .. " (GS" .. (score or "000")
+    local text = merged.name.leftText .. " (" .. (score or "000")
         .. RAID_CLASS_COLORS[CLASS_NAMES[class]]:WrapTextInColorCode(spec or class) .. ")"
     if text == merged.nameText then return false end
     merged.nameText = text
