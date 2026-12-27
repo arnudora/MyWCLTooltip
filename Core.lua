@@ -76,7 +76,7 @@ end
 local added = false -- 같은 툴팁에 중복 출력 방지
 
 local function AddWCLToTooltip(tooltip)
-    if added or not MyWCLData then return end
+    if added then return end
 
     local _, unit = tooltip:GetUnit()
     if isSecret(unit) or not unit then return end
@@ -84,20 +84,20 @@ local function AddWCLToTooltip(tooltip)
     if isSecret(isPlayer) or not isPlayer then return end
 
     local name = GetFullName(unit)
-    local data = name and MyWCLData[name]
-    if type(data) ~= "table" then return end
+    if not name then return end
+    local data = MyWCLData and MyWCLData[name] or {}
 
     for _, z in ipairs(ZONES_ORDER) do
         local pct = data[z.key]
         if pct then
             local r, g, b = GetParseColor(pct)
             tooltip:AddLine(string.format("%s : %.1f%%", z.label, pct), r, g, b)
-            added = true
+        else
+            tooltip:AddLine(z.label .. " : --.-%", 0.4, 0.4, 0.4) -- 기록 없음
         end
     end
-    if added then
-        tooltip:Show()
-    end
+    added = true
+    tooltip:Show()
 end
 
 ---------------------------------------------------------------------------
