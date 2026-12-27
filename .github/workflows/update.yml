@@ -2,9 +2,15 @@ name: Update WCL Data
 
 on:
   schedule:
-    # 매일 한국시간(KST) 오전 9시 15분 실행 (UTC 기준 00:15)
-    - cron: '15 0 * * *'
-  workflow_dispatch: # 수동 실행 버튼 활성화
+    - cron: '15 22 * * *' # 한국시간 07:15 (오닉시아 3001)
+    - cron: '15 0 * * *'  # 한국시간 09:15 (지하굴 3003)
+    - cron: '15 2 * * *'  # 한국시간 11:15 (하이잘 산 3002)
+  workflow_dispatch:
+    inputs:
+      zone_id:
+        description: '수집할 레이드 ID (3002: 하이잘, 3003: 지하굴, 3001: 오닉시아)'
+        required: true
+        default: '3002'
 
 permissions:
   contents: write
@@ -27,6 +33,7 @@ jobs:
         env:
           WCL_CLIENT_ID: ${{ secrets.WCL_CLIENT_ID }}
           WCL_CLIENT_SECRET: ${{ secrets.WCL_CLIENT_SECRET }}
+          TARGET_ZONE_ID: ${{ github.event.inputs.zone_id || (github.event.schedule == '15 22 * * *' && '3001') || (github.event.schedule == '15 0 * * *' && '3003') || '3002' }}
         run: python update_wcl.py
 
       - name: Commit and push Data.lua
