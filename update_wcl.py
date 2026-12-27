@@ -23,13 +23,14 @@ PAGES_PER_RUN = 90      # 한 번 실행할 때 훑는 랭킹 페이지 수
 POINT_RESERVE = 80      # 남은 포인트가 이보다 적으면 중단 (로그 1개가 수십 포인트일 수 있음)
 DB_RESERVE = 10
 MAX_SECONDS = 20 * 60
+MAX_WAIT = 10 * 60      # 한도 초기화가 이 시간 안이면 기다렸다가 수집
 STATE_FILE = "state.json"
 DATA_FILE = "Data.lua"
 
 TOKEN_URL = "https://www.warcraftlogs.com/oauth/token"
 API_URL = "https://forever.warcraftlogs.com/api/v2/client"
 RATE = ("rateLimitData { limitPerHour pointsSpentThisHour "
-        "databaseLimitPerHour databasePointsSpentThisHour }")
+        "databaseLimitPerHour databasePointsSpentThisHour pointsResetIn }")
 
 ZONE_QUERY = "query($z:Int){ %s worldData { zone(id:$z) { encounters { id } } } }" % RATE
 RANK_QUERY = ("query($e:Int,$p:Int,$m:CharacterRankingMetricType,$r:String){ %s worldData { encounter(id:$e) "
@@ -70,6 +71,20 @@ class Client:
             raise OutOfPoints("포인트 %.0f/%s, DB %.0f/%s" % (
                 r["pointsSpentThisHour"], r["limitPerHour"],
                 r["databasePointsSpentThisHour"], r["databaseLimitPerHour"]))
+
+    def wait_for_reset(self):
+        """한도를 이미 다 썼고 곧 초기화된다면 기다린다. 한도는 처음 쓴 시점부터 1시간 단위다."""
+        self.query("{ %s }" % RATE)
+        try:
+            self.check_budget()
+        except OutOfPoints:
+            seconds = self.rate["pointsResetIn"] + 5
+            if seconds > MAX_WAIT:
+                raise
+            print("한도 초기화까지 %d초 대기" % seconds, flush=True)
+            time.sleep(seconds)
+            self.rate = None
+            self.deadline = time.time() + MAX_SECONDS
 
     def query(self, query, **variables):
         self.check_budget()
@@ -238,6 +253,7 @@ def main():
     error = None
     client = Client()
     try:
+        client.wait_for_reset()
         discover(client, state)
         read_reports(client, state, counts)
         stop = "대기 중인 로그를 모두 처리"
