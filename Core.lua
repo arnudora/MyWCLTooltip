@@ -22,54 +22,57 @@ local ZONES_ORDER = {
     { key = "onyxia", label = "WCL 오닉시아:" }
 }
 
-local function AddWCLToTooltip(tooltip, unit)
-    if not unit or not UnitIsPlayer(unit) then return end
-    if not MyWCLData then return end
+-- 전투/인스턴스 중에는 클라이언트가 값을 숨길(secret) 수 있고, 숨겨진 값을 비교하면 오류가 난다
+local isSecret = issecretvalue or function() return false end
 
-    local fullName = UnitName(unit)
-    if not fullName then return end
+-- 포에버의 UnitName은 "사제", "뉨"처럼 이름과 성씨를 따로 반환한다.
+-- 이름만 같은 사람이 많으므로 반드시 전체 이름으로만 찾는다.
+local function GetFullName(unit)
+    local first, surname = UnitName(unit)
+    if isSecret(first) or isSecret(surname) or not first then return nil end
+    if surname and surname ~= "" then
+        return first .. " " .. surname
+    end
+    return first
+end
 
-    local shortName = strsplit(" ", fullName)
-    local data = MyWCLData[fullName] or MyWCLData[shortName]
-    if not data then return end
+local added = false -- 같은 툴팁에 중복 출력 방지
 
-    -- 중복 출력 방지
-    for i = 1, tooltip:NumLines() do
-        local left = _G[tooltip:GetName() .. "TextLeft" .. i]
-        if left and left:GetText() and string.find(left:GetText(), "^WCL ") then
-            return
+local function AddWCLToTooltip(tooltip)
+    if added or not MyWCLData then return end
+
+    local _, unit = tooltip:GetUnit()
+    if isSecret(unit) or not unit then return end
+    local isPlayer = UnitIsPlayer(unit)
+    if isSecret(isPlayer) or not isPlayer then return end
+
+    local name = GetFullName(unit)
+    local data = name and MyWCLData[name]
+    if type(data) ~= "table" then return end
+
+    for _, z in ipairs(ZONES_ORDER) do
+        local pct = data[z.key]
+        if pct then
+            local r, g, b = GetParseColor(pct)
+            tooltip:AddDoubleLine(z.label, string.format("%.1f%%", pct), 1, 1, 1, r, g, b)
+            added = true
         end
     end
-
-    if type(data) == "number" then
-        local r, g, b = GetParseColor(data)
-        tooltip:AddDoubleLine("Warcraft Logs:", string.format("%.1f%%", data), 1, 1, 1, r, g, b)
-    elseif type(data) == "table" then
-        local added = false
-        for _, z in ipairs(ZONES_ORDER) do
-            local pct = data[z.key]
-            if pct then
-                local r, g, b = GetParseColor(pct)
-                tooltip:AddDoubleLine(z.label, string.format("%.1f%%", pct), 1, 1, 1, r, g, b)
-                added = true
-            end
-        end
-        if added then
-            tooltip:Show()
-        end
+    if added then
+        tooltip:Show()
     end
 end
+
+GameTooltip:HookScript("OnTooltipCleared", function()
+    added = false
+end)
 
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall then
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
         if tooltip == GameTooltip then
-            local _, unit = tooltip:GetUnit()
-            AddWCLToTooltip(tooltip, unit)
+            AddWCLToTooltip(tooltip)
         end
     end)
 else
-    GameTooltip:HookScript("OnTooltipSetUnit", function(self)
-        local _, unit = self:GetUnit()
-        AddWCLToTooltip(self, unit)
-    end)
+    GameTooltip:HookScript("OnTooltipSetUnit", AddWCLToTooltip)
 end
