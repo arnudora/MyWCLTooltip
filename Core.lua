@@ -101,8 +101,10 @@ local function AddWCLToTooltip(tooltip)
 end
 
 ---------------------------------------------------------------------------
--- "레벨 58 인간 (플레이어)", "성기사", "얼라이언스" 세 줄을
--- "레벨 58", "얼라이언스 인간 성기사(또는 보기)" 두 줄로 정리한다
+-- 유저 툴팁을 이렇게 정리한다. 직업 줄과 진영 줄은 없앤다.
+--   기루 사제 (GS774암사)
+--   <길드명>
+--   얼라이언스 레벨60 인간
 ---------------------------------------------------------------------------
 local FACTION_COLORS = {
     [FACTION_ALLIANCE] = "|cff20ff20", -- 초록
@@ -116,32 +118,34 @@ end
 
 local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
 
--- 지금 툴팁에서 정리할 줄: { guid, class, faction = 진영 줄, target = 직업 줄, levelLine, level, race, guildLine }
+-- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction }, text = 레벨 줄에 쓸 글자
 local merged
 
--- 툴팁을 그리기 전에 두 줄을 찾는다. 길드 이름이 직업 이름과 같을 수 있어 진영 줄에서 거꾸로 찾는다.
+-- 툴팁을 그리기 전에 줄을 찾는다. 길드 이름이 직업 이름과 같을 수 있어 진영 줄에서 거꾸로 찾는다.
 local function FindLines(tooltip, data)
     if tooltip ~= GameTooltip then return end
     merged = nil
     local guid = data.guid
     if isSecret(guid) or type(guid) ~= "string" or guid:sub(1, 7) ~= "Player-" then return end
-    local faction
+    local faction, class
     for i = #data.lines, 1, -1 do
         local line = data.lines[i]
         local text = line.leftText
-        if isSecret(text) then
-            merged = nil
-            return
-        end
+        if isSecret(text) then return end
         if text and not faction and FACTION_COLORS[text] then
             faction = line
-        elseif text and faction and not merged and CLASS_NAMES[text] then
-            merged = { guid = guid, class = text, faction = faction, target = line }
-        elseif text and merged then
+        elseif text and faction and not class and CLASS_NAMES[text] then
+            class = line
+        elseif text and class then
             local level, race = text:match(LEVEL_PATTERN)
             if level then
-                merged.levelLine, merged.level, merged.race = line, level, race
-                if i > 2 then merged.guildLine = data.lines[i - 1] end -- 이름(첫 줄)과 레벨 사이
+                local name = data.lines[1]
+                if i == 1 or isSecret(name.leftText) or not name.leftText then return end
+                merged = {
+                    guid = guid, class = class, faction = faction, level = line, name = name,
+                    guild = i > 2 and data.lines[i - 1] or nil, -- 이름(첫 줄)과 레벨 사이
+                    text = FACTION_COLORS[faction.leftText] .. faction.leftText .. " " .. level:gsub(" ", "") .. " " .. race .. "|r",
+                }
                 return
             end
         end
@@ -149,38 +153,41 @@ local function FindLines(tooltip, data)
 end
 
 -- true를 돌려주면 그 줄은 툴팁에 들어가지 않는다
-local function SkipFactionLine(tooltip, line)
-    return tooltip == GameTooltip and merged ~= nil and line == merged.faction
+local function SkipLine(tooltip, line)
+    return tooltip == GameTooltip and merged ~= nil and (line == merged.faction or line == merged.class)
 end
 
-local function WriteMergedLine()
-    local _, spec = ns.GetGearAndSpec(merged.guid)
-    local faction = merged.faction.leftText
-    local text = FACTION_COLORS[faction] .. faction .. "|r "
-        .. (merged.race and merged.race .. " " or "")
-        .. RAID_CLASS_COLORS[CLASS_NAMES[merged.class]]:WrapTextInColorCode(spec or merged.class)
-    if text == merged.text then return false end
-    merged.text = text
-    _G["GameTooltipTextLeft" .. merged.target.lineIndex]:SetText(text)
+local function SetLine(line, text)
+    if line.lineIndex then _G["GameTooltipTextLeft" .. line.lineIndex]:SetText(text) end
+end
+
+-- "기루 사제 (GS774암사)". 점수를 모르면 000, 특성을 모르면 직업. 바뀐 것이 없으면 false
+local function WriteName()
+    local score, spec = ns.GetGearAndSpec(merged.guid)
+    local class = merged.class.leftText
+    local text = merged.name.leftText .. " (GS" .. (score or "000")
+        .. RAID_CLASS_COLORS[CLASS_NAMES[class]]:WrapTextInColorCode(spec or class) .. ")"
+    if text == merged.nameText then return false end
+    merged.nameText = text
+    SetLine(merged.name, text)
     return true
 end
 
-local function WriteGuildLine(tooltip)
-    local line = merged.guildLine
+local function WriteGuild(tooltip)
     local _, unit = tooltip:GetUnit()
-    if not line or not line.lineIndex or isSecret(unit) or not unit then return end
+    if not merged.guild or isSecret(unit) or not unit then return end
     local guild = GetGuildInfo(unit)
     if isSecret(guild) or not guild then return end
-    _G["GameTooltipTextLeft" .. line.lineIndex]:SetText("<" .. line.leftText .. ">")
+    SetLine(merged.guild, "<" .. merged.guild.leftText .. ">")
 end
 
--- 마우스를 올린 동안 살펴보기가 끝나 특성을 알게 되면 바로 바꾼다
+-- 마우스를 올린 동안 살펴보기가 끝나 점수나 특성을 알게 되면 바로 바꾼다
 local elapsed = 0
 GameTooltip:HookScript("OnUpdate", function(tooltip, delta)
     elapsed = elapsed + delta
     if elapsed < 0.3 then return end
     elapsed = 0
-    if merged and merged.text and WriteMergedLine() then tooltip:Show() end
+    if merged and merged.nameText and WriteName() then tooltip:Show() end
 end)
 
 GameTooltip:HookScript("OnTooltipCleared", function()
@@ -189,15 +196,25 @@ GameTooltip:HookScript("OnTooltipCleared", function()
 end)
 
 TooltipDataProcessor.AddTooltipPreCall(Enum.TooltipDataType.Unit, FindLines)
-TooltipDataProcessor.AddLinePreCall(TooltipDataProcessor.AllTypes, SkipFactionLine)
+TooltipDataProcessor.AddLinePreCall(TooltipDataProcessor.AllTypes, SkipLine)
 TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
     if tooltip ~= GameTooltip then return end
-    if merged and merged.target.lineIndex then
-        WriteMergedLine()
-        WriteGuildLine(tooltip)
-        if merged.levelLine and merged.levelLine.lineIndex then
-            _G["GameTooltipTextLeft" .. merged.levelLine.lineIndex]:SetText(merged.level)
-        end
+    if merged then
+        WriteName()
+        WriteGuild(tooltip)
+        SetLine(merged.level, merged.text)
     end
     AddWCLToTooltip(tooltip)
+end)
+
+-- 점수는 이름 뒤에 나오므로 Gearscore_Forever의 점수 줄과 대상 줄은 처음 한 번 끈다.
+-- 나중에 /gs 설정에서 다시 켜면 그대로 유지된다.
+local loader = CreateFrame("Frame")
+loader:RegisterEvent("PLAYER_LOGIN")
+loader:SetScript("OnEvent", function()
+    MyWCLTooltipDB = MyWCLTooltipDB or {}
+    if MyWCLTooltipDB.linesHidden or not GearscoreForeverDB then return end
+    GearscoreForeverDB.showUnitTooltip = false
+    GearscoreForeverDB.showTargetTooltip = false
+    MyWCLTooltipDB.linesHidden = true
 end)

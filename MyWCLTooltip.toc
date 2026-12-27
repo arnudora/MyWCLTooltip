@@ -1,7 +1,8 @@
 ## Interface: 16001
 ## Title: My WCL Tooltip
 ## Notes: Displays Warcraft Logs parse percent on player tooltip
-## Version: 1.8
+## Version: 1.9
+## SavedVariables: MyWCLTooltipDB
 ## OptionalDeps: Gearscore_Forever
 
 Data.lua
