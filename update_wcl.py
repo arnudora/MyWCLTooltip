@@ -25,7 +25,7 @@ ZONES = {3002: "hyjal", 3003: "barrow", 3001: "onyxia"}
 ZONE_WEIGHT = {3002: 0.5, 3003: 0.3, 3001: 0.2}
 BOSS_COUNT = {3002: 13, 3003: 9}  # 올스타 값을 따로 받는 레이드와 보스 수
 LOOKUPS_PER_RUN = 20    # 한 번 실행할 때 받는 올스타 값의 수
-FIRST_LOOKUPS = 44      # 추정에 쓸 값이 모자랄 때는 한도를 여기에 다 쓴다
+FIRST_LOOKUPS = 30      # 추정에 쓸 값이 모자랄 때
 LOOKUP_BATCH = 10
 LOOKUP_COST = 5         # 올스타 값 하나에 드는 DB 포인트
 LOOKUP_DAYS = 7         # 이보다 오래된 올스타 값은 다시 받는다
@@ -33,6 +33,7 @@ HEALER_SPECS = {"Holy", "Discipline", "Restoration"}
 NEIGHBORS = 9           # 추정할 때 참고하는 사람 수
 MIN_SAMPLES = 12        # 실제 값이 이보다 적으면 추정하지 않는다
 MAX_PAGE = 20           # API가 허용하는 최대 랭킹 페이지
+QUEUE_ENOUGH = 500      # 읽을 로그가 이만큼 쌓여 있으면 새 로그를 찾지 않는다
 PAGES_PER_RUN = 90      # 한 번 실행할 때 훑는 랭킹 페이지 수
 POINT_RESERVE = 80      # 남은 포인트가 이보다 적으면 중단 (로그 1개가 수십 포인트일 수 있음)
 DB_RESERVE = 10
@@ -131,7 +132,7 @@ class Client:
 
 
 def load_state():
-    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}}
+    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}}
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
             state.update(json.load(f))
@@ -149,7 +150,7 @@ def save_state(state):
     def dump(x):
         return json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = ['{\n"cursor":%d' % state["cursor"]]
-    for section in ("chars", "done", "queue", "stars"):
+    for section in ("chars", "done", "points", "queue", "runs", "stars"):
         rows = ",\n".join("%s:%s" % (dump(k), dump(v)) for k, v in sorted(state[section].items()))
         out.append(',\n"%s":{\n%s\n}' % (section, rows))
     out.append("\n}\n")
@@ -256,6 +257,29 @@ def add_to_queue(state, zone_id, entry):
     item[1] += 1 if known else 4  # 점수가 없는 유저가 많은 로그부터
 
 
+def keep_run(state, c, enc, pct):
+    """특성별 최고 기록 {이름: {직업-특성: {보스: [DPS나 HPS, 퍼센트]}}}. 올스타 포인트를 직접 계산할 재료다."""
+    amount = c.get("amount")
+    if isinstance(amount, (int, float)) and c.get("class") and c.get("spec"):
+        runs = state["runs"].setdefault(c["name"], {}).setdefault("%s-%s" % (c["class"], c["spec"]), {})
+        if amount > runs.get(enc, [0])[0]:
+            runs[enc] = [round(amount, 1), pct]
+
+
+def keep_points(state, name, zone_id, char):
+    """사이트가 계산한 총점, 석차와 보스별 [기록, 퍼센트, 올스타 포인트]"""
+    ranking = char["zoneRankings"]
+    star = best_star(ranking)[2]
+    bosses = {}
+    for b in ranking.get("rankings") or []:
+        points = (b.get("allStars") or {}).get("points")
+        if points and (b.get("encounter") or {}).get("id"):
+            bosses[str(b["encounter"]["id"])] = [b.get("bestAmount"), b.get("rankPercent"), points, b.get("bestSpec") or b.get("spec")]
+    state["points"].setdefault(name, {})[str(zone_id)] = {
+        "class": char.get("classID"), "spec": star.get("spec"), "points": star.get("points"), "rank": star.get("rank"),
+        "total": star.get("total"), "pct": star.get("rankPercent"), "bosses": bosses}
+
+
 def apply_report(state, rankings):
     """로그 한 개의 결과를 반영하고, 읽은 마지막 전투 번호를 돌려준다."""
     last_fight = 0
@@ -273,6 +297,7 @@ def apply_report(state, rankings):
                     continue
                 scores = state["chars"].setdefault(name, {}).setdefault(str(zone_id), {})
                 scores[str(enc)] = max(pct, scores.get(str(enc), 0))
+                keep_run(state, c, str(enc), pct)
     return last_fight
 
 
@@ -301,12 +326,12 @@ def pick_lookups(state):
 
 
 def best_star(ranking):
-    """zoneRankings 응답에서 총점이 가장 높은 특성: (특성, 퍼센트)"""
+    """zoneRankings 응답에서 총점이 가장 높은 특성: (특성, 퍼센트, 전체 내용)"""
     stars = [a for a in (ranking or {}).get("allStars") or [] if isinstance(a.get("rankPercent"), (int, float))]
     if not stars:
-        return None, None
+        return None, None, None
     best = max(stars, key=lambda a: a.get("points") or 0)
-    return best.get("spec"), best["rankPercent"]
+    return best.get("spec"), best["rankPercent"], best
 
 
 def read_stars(client, state, counts):
@@ -319,7 +344,7 @@ def read_stars(client, state, counts):
         if room < 1:
             raise OutOfPoints("올스타 조회에 쓸 DB 포인트 없음")
         fields = " ".join(
-            'c%d: character(name:%s, serverSlug:"%s", serverRegion:"%s") { zoneRankings(zoneID:%d, metric:%s) }'
+            'c%d: character(name:%s, serverSlug:"%s", serverRegion:"%s") { classID zoneRankings(zoneID:%d, metric:%s) }'
             % (i, json.dumps(name, ensure_ascii=False), SERVER, REGION, zone_id, metric)
             for i, (name, zone_id, metric) in enumerate(batch))
         try:
@@ -330,10 +355,12 @@ def read_stars(client, state, counts):
         client.query("{ %s }" % RATE)  # 방금 쓴 포인트까지 반영된 남은 한도
         for i, (name, zone_id, metric) in enumerate(batch):
             ranking = (chars.get("c%d" % i) or {}).get("zoneRankings")
-            spec, pct = best_star(ranking if isinstance(ranking, dict) else None)
+            spec, pct, star = best_star(ranking if isinstance(ranking, dict) else None)
             if metric == "dps" and spec in HEALER_SPECS:
                 todo.append((name, zone_id, "hps"))
                 continue
+            if star:
+                keep_points(state, name, zone_id, chars["c%d" % i])
             total = round(zone_total(state["chars"][name], zone_id), 2)
             state["stars"].setdefault(name, {})[str(zone_id)] = [None if pct is None else round(pct, 2), today, total]
             counts["stars"] += 1
@@ -361,6 +388,7 @@ def read_reports(client, state, counts):
         del state["queue"][code]
         counts["reports"] += 1
         used[zone_id] += max(client.spent - before, 1)
+        print("로그 %s: DB %.1f" % (code, client.rate["databasePointsSpentThisHour"]))
 
 
 def main():
@@ -372,7 +400,8 @@ def main():
     try:
         client.wait_for_reset()
         read_stars(client, state, counts)
-        discover(client, state)
+        if len(state["queue"]) < QUEUE_ENOUGH:
+            discover(client, state)
         read_reports(client, state, counts)
         stop = "대기 중인 로그를 모두 처리"
     except OutOfPoints as e:
