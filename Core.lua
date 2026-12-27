@@ -95,10 +95,11 @@ function ns.FormatScore(score)
 end
 
 local ZONES_ORDER = {
-    { key = "onyxia", label = "WCL 오닉시아" },
-    { key = "barrow", label = "WCL 지하굴" },
-    { key = "hyjal",  label = "WCL 하이잘" },
+    { key = "hyjal",  label = "하이잘" },
+    { key = "barrow", label = "지하굴" },
+    { key = "onyxia", label = "오닉" },
 }
+local COLUMN_GAP = 14 -- 레이드 사이의 간격
 
 -- 전투/인스턴스 중에는 클라이언트가 값을 숨길(secret) 수 있고, 숨겨진 값을 비교하면 오류가 난다
 local isSecret = issecretvalue or function() return false end
@@ -141,21 +142,24 @@ local function AddWCLToTooltip(tooltip)
     if not name then return end
     local data = WCLTooltipData and WCLTooltipData[name] or {}
 
-    -- 가장 긴 줄에 맞춰 "레이드 :"와 퍼센트 사이를 벌려 % 끝을 맞춘다
-    local lines, widest = {}, 0
+    -- 윗줄은 레이드 이름, 아랫줄은 퍼센트. 열마다 넓은 쪽에 맞춰 가운데로 정렬한다
+    local labels, values = "", ""
     for i, z in ipairs(ZONES_ORDER) do
         -- Est가 붙은 값은 기록이 비슷한 사람들로 추정한 것이라 물결표를 붙인다
         local pct = data[z.key] or data[z.key .. "Est"]
         local value = pct and string.format("%s%.1f%%", data[z.key] and "" or "~", pct) or "--.-%"
-        local line = { pct = pct, label = z.label .. " : ", value = value }
-        line.width = GetTextWidth(line.label) + GetTextWidth(line.value)
-        widest = math.max(widest, line.width)
-        lines[i] = line
+        local labelWidth, valueWidth = GetTextWidth(z.label), GetTextWidth(value)
+        local width = math.max(labelWidth, valueWidth)
+        local before = i > 1 and COLUMN_GAP or 0
+        local function Center(text, textWidth)
+            local left = math.floor((width - textWidth) / 2 + 0.5)
+            return Gap(before + left) .. text .. Gap(width - textWidth - left)
+        end
+        labels = labels .. Center(z.label, labelWidth)
+        values = values .. Center(pct and Paint(value, GetParseColor(pct)) or PaintUnknown(value), valueWidth)
     end
-    for _, line in ipairs(lines) do
-        local value = line.pct and Paint(line.value, GetParseColor(line.pct)) or PaintUnknown(line.value)
-        tooltip:AddLine(line.label .. Gap(widest - line.width) .. value, 1, 1, 1)
-    end
+    tooltip:AddLine(labels, 1, 1, 1)
+    tooltip:AddLine(values, 1, 1, 1)
     added = true
     tooltip:Show()
 end
