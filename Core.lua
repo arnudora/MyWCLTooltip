@@ -179,12 +179,14 @@ local function SetLine(line, text)
     if line.lineIndex then _G["GameTooltipTextLeft" .. line.lineIndex]:SetText(text) end
 end
 
--- "기루 사제 (774암사)". 점수를 모르면 000, 특성을 모르면 직업. 바뀐 것이 없으면 false
+-- "기루 사제 (774암사)", 이름과 특성은 직업 색. 점수를 모르면 000, 특성을 모르면 직업. 바뀐 것이 없으면 false
 local function WriteName()
     local score, spec = ns.GetGearAndSpec(merged.guid)
     local class = merged.class.leftText
-    local text = merged.name.leftText .. " (" .. (score or "000")
-        .. RAID_CLASS_COLORS[CLASS_NAMES[class]]:WrapTextInColorCode(spec or class) .. ")"
+    local color = RAID_CLASS_COLORS[CLASS_NAMES[class]]
+    -- 게임은 이 줄을 관계에 따라 초록, 파랑 등으로 칠하므로 색을 모두 직접 정한다
+    local text = color:WrapTextInColorCode(merged.name.leftText) .. "|cffffffff (" .. (score or "000") .. "|r"
+        .. color:WrapTextInColorCode(spec or class) .. "|cffffffff)|r"
     if text == merged.nameText then return false end
     merged.nameText = text
     SetLine(merged.name, text)

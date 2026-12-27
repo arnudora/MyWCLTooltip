@@ -15,7 +15,7 @@ local function AddGear(_, decoratedName, _, name, _, _, _, _, _, _, _, _, _, gui
     end
     local color = class and RAID_CLASS_COLORS[class]
     if not spec or not color then return decoratedName end
-    return decoratedName .. "(" .. (score or "000") .. color:WrapTextInColorCode(spec) .. ")"
+    return decoratedName .. " (" .. (score or "000") .. color:WrapTextInColorCode(spec) .. ")"
 end
 
 ChatFrameUtil.AddSenderNameFilter(AddGear)
