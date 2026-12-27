@@ -18,7 +18,6 @@ local function GetParseColor(pct)
     end
 end
 
-ns.GetParseColor = GetParseColor
 
 -- 직업별 특성 트리 순서대로
 local SPECS = {
@@ -33,10 +32,23 @@ local SPECS = {
     DRUID   = { "조드", "야드", "회드" },
 }
 
+-- Gearscore_Forever는 내 캐릭터를 기록하지 않는다. 대신 길드나 파티에 내 점수를 공유할 때
+-- 나에게도 돌아오는 메시지에서 읽는다.
+local me
+local listener = CreateFrame("Frame")
+listener:RegisterEvent("CHAT_MSG_ADDON")
+listener:SetScript("OnEvent", function(_, _, prefix, text)
+    if issecretvalue and (issecretvalue(prefix) or issecretvalue(text)) or prefix ~= "GearscoreFEV" then return end
+    local guid, score, class, tree = text:match("^G:(Player%-[^:]+):(%d+):%d+:(%u+):(%d+):")
+    if guid and guid == UnitGUID("player") then
+        me = { guid = guid, s = tonumber(score), c = class, tr = tonumber(tree) }
+    end
+end)
+
 -- Gearscore_Forever가 기록한(살펴봤거나 공유받은) 유저의 점수, 특성, 직업("PRIEST"). 모르면 nil
 function ns.GetGearAndSpec(guid)
     local saved = GearscoreForeverDB
-    local player = saved and saved.players and saved.players[guid]
+    local player = me and me.guid == guid and me or saved and saved.players and saved.players[guid]
     if not player then return nil end
     return player.s, SPECS[player.c] and SPECS[player.c][player.tr], player.c -- tr: 점수를 가장 많이 준 트리
 end
