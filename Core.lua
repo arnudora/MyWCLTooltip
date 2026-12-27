@@ -1,11 +1,18 @@
 local function GetParseColor(pct)
-    if pct >= 100 then return 0.90, 0.80, 0.50
-    elseif pct >= 99 then return 0.89, 0.41, 0.66
-    elseif pct >= 95 then return 1.00, 0.50, 0.00
-    elseif pct >= 75 then return 0.64, 0.21, 0.93
-    elseif pct >= 50 then return 0.00, 0.44, 0.87
-    elseif pct >= 25 then return 0.12, 1.00, 0.00
-    else return 0.62, 0.62, 0.62
+    if pct >= 100 then
+        return 0.898, 0.800, 0.502 -- #e5cc80 (100 골드)
+    elseif pct >= 99 then
+        return 0.886, 0.408, 0.659 -- #e268a8 (99 핑크)
+    elseif pct >= 95 then
+        return 1.000, 0.502, 0.000 -- #ff8000 (95~98 주황)
+    elseif pct >= 75 then
+        return 0.639, 0.208, 0.933 -- #a335ee (75~94 보라)
+    elseif pct >= 50 then
+        return 0.000, 0.439, 1.000 -- #0070ff (50~74 파랑)
+    elseif pct >= 25 then
+        return 0.118, 1.000, 0.000 -- #1eff00 (25~49 초록)
+    else
+        return 0.400, 0.400, 0.400 -- #666666 (0~24 회색)
     end
 end
 
@@ -34,7 +41,6 @@ local function AddWCLToTooltip(tooltip, unit)
         end
     end
 
-    -- 구버전 단일 숫자 데이터 호환 + 신규 3개 레이드 분리 출력
     if type(data) == "number" then
         local r, g, b = GetParseColor(data)
         tooltip:AddDoubleLine("Warcraft Logs:", string.format("%.1f%%", data), 1, 1, 1, r, g, b)
