@@ -32,7 +32,7 @@ jobs:
         env:
           WCL_CLIENT_ID: ${{ secrets.WCL_CLIENT_ID }}
           WCL_CLIENT_SECRET: ${{ secrets.WCL_CLIENT_SECRET }}
-          TARGET_ZONE_ID: ${{ github.event.inputs.zone_id || (github.event.schedule == '15 0 * * *' && '3003,3001') || '3002' }}
+          TARGET_ZONE_ID: ${{ github.event.inputs.zone_id || (github.event.schedule == '15 8 * * *' && '3003,3001') || '3002' }}
         run: python update_wcl.py
 
       - name: Commit and push Data.lua
