@@ -97,9 +97,9 @@ local FACTION_COLORS = {
     [FACTION_HORDE] = "|cffff2020",    -- 빨강
 }
 
-local CLASS_NAMES = {}
+local CLASS_NAMES = {} -- "성기사" → "PALADIN"
 for _, names in ipairs({ LOCALIZED_CLASS_NAMES_MALE, LOCALIZED_CLASS_NAMES_FEMALE }) do
-    for _, name in pairs(names) do CLASS_NAMES[name] = true end
+    for class, name in pairs(names) do CLASS_NAMES[name] = class end
 end
 
 local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
@@ -144,7 +144,8 @@ local function WriteMergedLine()
     local _, spec = ns.GetGearAndSpec(merged.guid)
     local faction = merged.faction.leftText
     local text = FACTION_COLORS[faction] .. faction .. "|r "
-        .. (merged.race and merged.race .. " " or "") .. (spec or merged.class)
+        .. (merged.race and merged.race .. " " or "")
+        .. RAID_CLASS_COLORS[CLASS_NAMES[merged.class]]:WrapTextInColorCode(spec or merged.class)
     if text == merged.text then return false end
     merged.text = text
     _G["GameTooltipTextLeft" .. merged.target.lineIndex]:SetText(text)
