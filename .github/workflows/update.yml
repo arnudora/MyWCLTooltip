@@ -2,21 +2,24 @@ name: Update WCL Data
 
 on:
   schedule:
-    - cron: '15 8 * * *'  # 한국/일본 시간 오후 5시 15분 (지하굴 3003 + 오닉시아 3001)
-    - cron: '15 9 * * *'  # 한국/일본 시간 오후 6시 15분 (하이잘 산 3002)
+    - cron: '23 * * * *'  # 매시 23분. API 한도가 시간 단위라 매시간 조금씩 이어서 수집
   workflow_dispatch:
-    inputs:
-      zone_id:
-        description: '수집할 레이드 ID (3002: 하이잘 / 3003,3001: 지하굴+오닉시아)'
-        required: true
-        default: '3002'
+  push:                   # 수집 스크립트를 고치면 바로 한 번 실행
+    branches: [main]
+    paths:
+      - update_wcl.py
+      - .github/workflows/update.yml
 
 permissions:
   contents: write
 
+concurrency:
+  group: update-wcl
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -32,13 +35,15 @@ jobs:
         env:
           WCL_CLIENT_ID: ${{ secrets.WCL_CLIENT_ID }}
           WCL_CLIENT_SECRET: ${{ secrets.WCL_CLIENT_SECRET }}
-          TARGET_ZONE_ID: ${{ github.event.inputs.zone_id || (github.event.schedule == '15 8 * * *' && '3003,3001') || '3002' }}
         run: python update_wcl.py
 
-      - name: Commit and push Data.lua
+      - name: Commit and push data
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "actions@github.local"
-          git add Data.lua
-          git commit -m "Auto-update WCL Data" || exit 0
+          git add -A -- Data.lua state.json
+          git diff --cached --quiet && exit 0
+          git commit -m "Auto-update WCL Data"
+          git pull --rebase
           git push
