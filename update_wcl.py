@@ -40,6 +40,7 @@ QUEUE_ENOUGH = 500      # 읽을 로그가 이만큼 쌓여 있으면 새 로그
 PAGES_PER_RUN = 90      # 한 번 실행할 때 훑는 랭킹 페이지 수
 POINT_RESERVE = 80      # 남은 포인트가 이보다 적으면 중단 (로그 1개가 수십 포인트일 수 있음)
 DB_RESERVE = 10
+RATE_RETRIES = (0, 20, 60, 120)  # 한도 정보가 비어 오면 이만큼 쉬고 다시 묻는다 (초)
 MAX_SECONDS = 20 * 60
 MAX_WAIT = 30 * 60      # 한도 초기화가 이 시간 안이면 기다렸다가 수집 (update.yml의 40분 제한보다 짧게)
 STATE_FILE = "state.json"
@@ -76,6 +77,7 @@ class Client:
         res.raise_for_status()
         self.http.headers["Authorization"] = "Bearer " + res.json()["access_token"]
         self.rate = None
+        self.last_body = ""
         self.deadline = time.time() + MAX_SECONDS
 
     @property
@@ -94,7 +96,14 @@ class Client:
 
     def wait_for_reset(self):
         """한도를 이미 다 썼고 곧 초기화된다면 기다린다. 한도는 처음 쓴 시점부터 1시간 단위다."""
-        self.query("{ %s }" % RATE)
+        for wait in RATE_RETRIES:
+            time.sleep(wait)
+            self.query("{ %s }" % RATE)
+            if self.rate:
+                break
+            print("한도 정보가 비어 있음, 다시 확인: %s" % self.last_body, flush=True)
+        else:
+            raise ApiError("WCL이 한도 정보를 주지 않음: %s" % self.last_body)
         try:
             self.check_budget()
         except OutOfPoints:
@@ -105,6 +114,9 @@ class Client:
             time.sleep(seconds)
             self.rate = None
             self.deadline = time.time() + MAX_SECONDS
+            self.query("{ %s }" % RATE)
+            if not self.rate:
+                raise ApiError("WCL이 한도 정보를 주지 않음: %s" % self.last_body)
 
     def query(self, query, **variables):
         self.check_budget()
@@ -126,6 +138,7 @@ class Client:
             body = res.json()
         except ValueError:
             raise ApiError("JSON이 아닌 응답 (HTTP %d)" % res.status_code)
+        self.last_body = str(body)[:200]
         data = body.get("data") or {}
         self.rate = data.get("rateLimitData") or self.rate
         if body.get("errors"):
