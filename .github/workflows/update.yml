@@ -1,0 +1,38 @@
+name: Update WCL Data
+
+on:
+  schedule:
+    # 매일 한국시간(KST) 오전 9시 15분 실행 (UTC 기준 00:15)
+    - cron: '15 0 * * *'
+  workflow_dispatch: # 수동 실행 버튼 활성화
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: pip install requests
+
+      - name: Run WCL scraper
+        env:
+          WCL_CLIENT_ID: ${{ secrets.WCL_CLIENT_ID }}
+          WCL_CLIENT_SECRET: ${{ secrets.WCL_CLIENT_SECRET }}
+        run: python update_wcl.py
+
+      - name: Commit and push Data.lua
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@https://github.com"
+          git add Data.lua
+          git commit -m "Auto-update WCL Data" || exit 0
+          git push
