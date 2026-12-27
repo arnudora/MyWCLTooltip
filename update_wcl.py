@@ -60,13 +60,16 @@ query($encId: Int, $slug: String, $page: Int) {
 """
 
 KR_SLUGS = ["pvp", "normal", "roleplay", "roleplay-pvp"]
+SAMPLE_PAGES = [1, 5, 15, 30]
 player_boss_scores = {}
 
 for z_name, enc_id, enc_name in encounters:
     # 3-1. 글로벌 순위 분포 샘플링 (1, 5, 15, 30페이지의 DPS를 표본으로 삼아 글로벌 백분위 산출)
     global_amounts = []
-    for sample_page in:
+    for sample_page in SAMPLE_PAGES:
         g_res = session.post(FOREVER_API_URL, json={"query": global_query, "variables": {"encId": enc_id, "page": sample_page}}, headers=api_headers).json()
+        if "errors" in g_res:
+            break
         g_ranks = g_res.get("data", {}).get("worldData", {}).get("encounter", {}).get("characterRankings", {}).get("rankings", [])
         if not g_ranks:
             break
