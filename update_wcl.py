@@ -147,7 +147,7 @@ def lua_string(s):
 
 
 def write_data(state):
-    lines = ["MyWCLData = {\n"]
+    lines = ["WCLTooltipData = {\n"]
     for name, zones in sorted(state["chars"].items()):
         parts = []
         for zone_id, key in ZONES.items():

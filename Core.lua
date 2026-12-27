@@ -124,7 +124,7 @@ end
 -- 투명한 그림으로 만든 빈칸. 띄어쓰기보다 정확하게 너비를 맞출 수 있다.
 local function Gap(width)
     width = math.floor(width + 0.5)
-    return width > 0 and string.format("|TInterface\\AddOns\\MyWCLTooltip\\blank:1:%d|t", width) or ""
+    return width > 0 and string.format("|TInterface\\AddOns\\WCLTooltip\\blank:1:%d|t", width) or ""
 end
 
 local added = false -- 같은 툴팁에 중복 출력 방지
@@ -139,7 +139,7 @@ local function AddWCLToTooltip(tooltip)
 
     local name = GetFullName(unit)
     if not name then return end
-    local data = MyWCLData and MyWCLData[name] or {}
+    local data = WCLTooltipData and WCLTooltipData[name] or {}
 
     -- 가장 긴 줄에 맞춰 "레이드 :"와 퍼센트 사이를 벌려 % 끝을 맞춘다
     local lines, widest = {}, 0
@@ -275,9 +275,9 @@ end)
 local loader = CreateFrame("Frame")
 loader:RegisterEvent("PLAYER_LOGIN")
 loader:SetScript("OnEvent", function()
-    MyWCLTooltipDB = MyWCLTooltipDB or {}
-    if MyWCLTooltipDB.linesHidden or not GearscoreForeverDB then return end
+    WCLTooltipDB = WCLTooltipDB or {}
+    if WCLTooltipDB.linesHidden or not GearscoreForeverDB then return end
     GearscoreForeverDB.showUnitTooltip = false
     GearscoreForeverDB.showTargetTooltip = false
-    MyWCLTooltipDB.linesHidden = true
+    WCLTooltipDB.linesHidden = true
 end)

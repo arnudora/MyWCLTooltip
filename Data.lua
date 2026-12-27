@@ -1,4 +1,4 @@
-MyWCLData = {
+WCLTooltipData = {
     ["Aces Full"] = { hyjal = 55.9 },
     ["Agavond Crow"] = { hyjal = 67.0 },
     ["Ai Anthropic"] = { hyjal = 72.6 },

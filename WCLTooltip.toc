@@ -1,0 +1,14 @@
+## Interface: 16001
+## Title: WCLTooltip
+## Notes: Gear score, spec and Warcraft Logs percentages in player tooltips and chat
+## Notes-koKR: 유저 툴팁과 채팅에 기어스코어, 특성, 로그 점수를 표시합니다
+## Author: 기루
+## Version: 1.20
+## Category: 기루 애드온
+## IconTexture: Interface\Icons\INV_Misc_Spyglass_03
+## SavedVariables: WCLTooltipDB
+## OptionalDeps: Gearscore_Forever
+
+Data.lua
+Core.lua
+ChatScores.lua
