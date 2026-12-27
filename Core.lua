@@ -1,3 +1,5 @@
+local _, ns = ...
+
 local function GetParseColor(pct)
     if pct >= 100 then
         return 0.898, 0.800, 0.502 -- #e5cc80 (100 골드)
@@ -15,6 +17,8 @@ local function GetParseColor(pct)
         return 0.400, 0.400, 0.400 -- #666666 (0~24 회색)
     end
 end
+
+ns.GetParseColor = GetParseColor
 
 local ZONES_ORDER = {
     { key = "hyjal",  label = "WCL 하이잘:" },
