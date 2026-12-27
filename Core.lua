@@ -89,7 +89,8 @@ local function AddWCLToTooltip(tooltip)
 end
 
 ---------------------------------------------------------------------------
--- 직업 줄과 진영 줄을 "얼라이언스 고술" 한 줄로 합친다
+-- "레벨 58 인간 (플레이어)", "성기사", "얼라이언스" 세 줄을
+-- "레벨 58", "얼라이언스 인간 성기사(또는 보기)" 두 줄로 정리한다
 ---------------------------------------------------------------------------
 local FACTION_COLORS = {
     [FACTION_ALLIANCE] = "|cff20ff20", -- 초록
@@ -101,7 +102,10 @@ for _, names in ipairs({ LOCALIZED_CLASS_NAMES_MALE, LOCALIZED_CLASS_NAMES_FEMAL
     for _, name in pairs(names) do CLASS_NAMES[name] = true end
 end
 
-local merged -- 지금 툴팁에서 합칠 줄: { guid, class, faction = 진영 줄, target = 직업 줄 }
+local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
+
+-- 지금 툴팁에서 정리할 줄: { guid, class, faction = 진영 줄, target = 직업 줄, levelLine, level, race }
+local merged
 
 -- 툴팁을 그리기 전에 두 줄을 찾는다. 길드 이름이 직업 이름과 같을 수 있어 진영 줄에서 거꾸로 찾는다.
 local function FindLines(tooltip, data)
@@ -113,12 +117,20 @@ local function FindLines(tooltip, data)
     for i = #data.lines, 1, -1 do
         local line = data.lines[i]
         local text = line.leftText
-        if isSecret(text) then return end
+        if isSecret(text) then
+            merged = nil
+            return
+        end
         if text and not faction and FACTION_COLORS[text] then
             faction = line
-        elseif text and faction and CLASS_NAMES[text] then
+        elseif text and faction and not merged and CLASS_NAMES[text] then
             merged = { guid = guid, class = text, faction = faction, target = line }
-            return
+        elseif text and merged then
+            local level, race = text:match(LEVEL_PATTERN)
+            if level then
+                merged.levelLine, merged.level, merged.race = line, level, race
+                return
+            end
         end
     end
 end
@@ -131,7 +143,8 @@ end
 local function WriteMergedLine()
     local _, spec = ns.GetGearAndSpec(merged.guid)
     local faction = merged.faction.leftText
-    local text = FACTION_COLORS[faction] .. faction .. "|r " .. (spec or merged.class)
+    local text = FACTION_COLORS[faction] .. faction .. "|r "
+        .. (merged.race and merged.race .. " " or "") .. (spec or merged.class)
     if text == merged.text then return false end
     merged.text = text
     _G["GameTooltipTextLeft" .. merged.target.lineIndex]:SetText(text)
@@ -156,6 +169,11 @@ TooltipDataProcessor.AddTooltipPreCall(Enum.TooltipDataType.Unit, FindLines)
 TooltipDataProcessor.AddLinePreCall(TooltipDataProcessor.AllTypes, SkipFactionLine)
 TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
     if tooltip ~= GameTooltip then return end
-    if merged and merged.target.lineIndex then WriteMergedLine() end
+    if merged and merged.target.lineIndex then
+        WriteMergedLine()
+        if merged.levelLine and merged.levelLine.lineIndex then
+            _G["GameTooltipTextLeft" .. merged.levelLine.lineIndex]:SetText(merged.level)
+        end
+    end
     AddWCLToTooltip(tooltip)
 end)
