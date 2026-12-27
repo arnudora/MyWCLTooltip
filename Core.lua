@@ -119,7 +119,7 @@ local function AddWCLToTooltip(tooltip)
 end
 
 ---------------------------------------------------------------------------
--- 유저 툴팁을 이렇게 정리한다. 직업 줄과 진영 줄은 없앤다.
+-- 유저 툴팁을 이렇게 정리한다. 직업, 진영, "전쟁 참여 중" 줄은 없앤다.
 --   기루 사제 (774암사)
 --   <길드명>
 --   얼라이언스 인간 레벨60 (진영에만 색)
@@ -136,7 +136,7 @@ end
 
 local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
 
--- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction }, text = 레벨 줄에 쓸 글자
+-- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction, pvp }, text = 레벨 줄에 쓸 글자
 local merged
 
 -- 툴팁을 그리기 전에 줄을 찾는다. 길드 이름이 직업 이름과 같을 수 있어 진영 줄에서 거꾸로 찾는다.
@@ -145,12 +145,14 @@ local function FindLines(tooltip, data)
     merged = nil
     local guid = data.guid
     if isSecret(guid) or type(guid) ~= "string" or guid:sub(1, 7) ~= "Player-" then return end
-    local faction, class
+    local faction, class, pvp
     for i = #data.lines, 1, -1 do
         local line = data.lines[i]
         local text = line.leftText
         if isSecret(text) then return end
-        if text and not faction and FACTION_COLORS[text] then
+        if text and not faction and text == PVP_ENABLED then
+            pvp = line
+        elseif text and not faction and FACTION_COLORS[text] then
             faction = line
         elseif text and faction and not class and CLASS_NAMES[text] then
             class = line
@@ -160,7 +162,7 @@ local function FindLines(tooltip, data)
                 local name = data.lines[1]
                 if i == 1 or isSecret(name.leftText) or not name.leftText then return end
                 merged = {
-                    guid = guid, class = class, faction = faction, level = line, name = name,
+                    guid = guid, class = class, faction = faction, pvp = pvp, level = line, name = name,
                     guild = i > 2 and data.lines[i - 1] or nil, -- 이름(첫 줄)과 레벨 사이
                     text = FACTION_COLORS[faction.leftText] .. faction.leftText .. "|r " .. race .. " " .. level:gsub(" ", ""),
                 }
@@ -172,7 +174,8 @@ end
 
 -- true를 돌려주면 그 줄은 툴팁에 들어가지 않는다
 local function SkipLine(tooltip, line)
-    return tooltip == GameTooltip and merged ~= nil and (line == merged.faction or line == merged.class)
+    return tooltip == GameTooltip and merged ~= nil
+        and (line == merged.faction or line == merged.class or line == merged.pvp)
 end
 
 local function SetLine(line, text)
