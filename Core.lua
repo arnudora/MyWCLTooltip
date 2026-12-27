@@ -9,6 +9,12 @@ local function GetParseColor(pct)
     end
 end
 
+local ZONES_ORDER = {
+    { key = "hyjal",  label = "WCL 하이잘:" },
+    { key = "barrow", label = "WCL 지하굴:" },
+    { key = "onyxia", label = "WCL 오닉시아:" }
+}
+
 local function AddWCLToTooltip(tooltip, unit)
     if not unit or not UnitIsPlayer(unit) then return end
     if not MyWCLData then return end
@@ -16,26 +22,38 @@ local function AddWCLToTooltip(tooltip, unit)
     local fullName = UnitName(unit)
     if not fullName then return end
 
-    -- 전체 이름("기루 사제") 또는 첫 단어("기루") 모두 조회
     local shortName = strsplit(" ", fullName)
-    local pct = MyWCLData[fullName] or MyWCLData[shortName]
+    local data = MyWCLData[fullName] or MyWCLData[shortName]
+    if not data then return end
 
-    if pct then
-        -- 중복 출력 방지
-        for i = 1, tooltip:NumLines() do
-            local left = _G[tooltip:GetName() .. "TextLeft" .. i]
-            if left and left:GetText() == "Warcraft Logs:" then
-                return
+    -- 중복 출력 방지
+    for i = 1, tooltip:NumLines() do
+        local left = _G[tooltip:GetName() .. "TextLeft" .. i]
+        if left and left:GetText() and string.find(left:GetText(), "^WCL ") then
+            return
+        end
+    end
+
+    -- 구버전 단일 숫자 데이터 호환 + 신규 3개 레이드 분리 출력
+    if type(data) == "number" then
+        local r, g, b = GetParseColor(data)
+        tooltip:AddDoubleLine("Warcraft Logs:", string.format("%.1f%%", data), 1, 1, 1, r, g, b)
+    elseif type(data) == "table" then
+        local added = false
+        for _, z in ipairs(ZONES_ORDER) do
+            local pct = data[z.key]
+            if pct then
+                local r, g, b = GetParseColor(pct)
+                tooltip:AddDoubleLine(z.label, string.format("%.1f%%", pct), 1, 1, 1, r, g, b)
+                added = true
             end
         end
-
-        local r, g, b = GetParseColor(pct)
-        tooltip:AddDoubleLine("Warcraft Logs:", string.format("%.1f%%", pct), 1, 1, 1, r, g, b)
-        tooltip:Show()
+        if added then
+            tooltip:Show()
+        end
     end
 end
 
--- 최신 16001(TooltipDataProcessor) 및 구버전(OnTooltipSetUnit) 동시 지원
 if TooltipDataProcessor and TooltipDataProcessor.AddTooltipPostCall then
     TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
         if tooltip == GameTooltip then
