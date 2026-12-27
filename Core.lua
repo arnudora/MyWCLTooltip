@@ -89,12 +89,10 @@ local function AddWCLToTooltip(tooltip)
 
     for _, z in ipairs(ZONES_ORDER) do
         local pct = data[z.key]
-        if pct then
-            local r, g, b = GetParseColor(pct)
-            tooltip:AddLine(string.format("%s : %.1f%%", z.label, pct), r, g, b)
-        else
-            tooltip:AddLine(z.label .. " : --.-%", 0.4, 0.4, 0.4) -- 기록 없음
-        end
+        local r, g, b = 0.4, 0.4, 0.4 -- 기록 없음
+        if pct then r, g, b = GetParseColor(pct) end
+        -- 퍼센트는 오른쪽 칸에 넣어 % 끝을 맞춘다
+        tooltip:AddDoubleLine(z.label .. " :", pct and string.format("%.1f%%", pct) or "--.-%", r, g, b, r, g, b)
     end
     added = true
     tooltip:Show()
