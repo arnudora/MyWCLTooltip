@@ -97,7 +97,7 @@ end
 local ZONES_ORDER = {
     { key = "hyjal",  label = "하이잘" },
     { key = "barrow", label = "지하굴" },
-    { key = "onyxia", label = "오닉" },
+    { key = "onyxia", label = "오닉시아" },
 }
 local COLUMN_GAP = 14 -- 레이드 사이의 간격
 
