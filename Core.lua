@@ -104,7 +104,7 @@ end
 -- 유저 툴팁을 이렇게 정리한다. 직업 줄과 진영 줄은 없앤다.
 --   기루 사제 (GS774암사)
 --   <길드명>
---   얼라이언스 레벨60 인간
+--   얼라이언스 인간 레벨60 (진영에만 색)
 ---------------------------------------------------------------------------
 local FACTION_COLORS = {
     [FACTION_ALLIANCE] = "|cff20ff20", -- 초록
@@ -144,7 +144,7 @@ local function FindLines(tooltip, data)
                 merged = {
                     guid = guid, class = class, faction = faction, level = line, name = name,
                     guild = i > 2 and data.lines[i - 1] or nil, -- 이름(첫 줄)과 레벨 사이
-                    text = FACTION_COLORS[faction.leftText] .. faction.leftText .. " " .. level:gsub(" ", "") .. " " .. race .. "|r",
+                    text = FACTION_COLORS[faction.leftText] .. faction.leftText .. "|r " .. race .. " " .. level:gsub(" ", ""),
                 }
                 return
             end
