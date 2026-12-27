@@ -50,6 +50,8 @@ RATE = ("rateLimitData { limitPerHour pointsSpentThisHour "
 ZONE_QUERY = "query($z:Int){ %s worldData { zone(id:$z) { encounters { id } } } }" % RATE
 RANK_QUERY = ("query($e:Int,$p:Int,$m:CharacterRankingMetricType,$r:String){ %s worldData { encounter(id:$e) "
               "{ characterRankings(page:$p, metric:$m, serverRegion:$r) } } }" % RATE)
+SPEC_RANK_QUERY = ("query($e:Int,$c:String,$s:String,$r:String){ %s worldData { encounter(id:$e) "
+                   "{ characterRankings(page:1, metric:dps, className:$c, specName:$s, serverRegion:$r) } } }" % RATE)
 REPORT_QUERY = ("query($c:String){ %s reportData { report(code:$c) "
                 "{ rankings(compare:Rankings, timeframe:Historical) } } }" % RATE)
 
@@ -132,7 +134,7 @@ class Client:
 
 
 def load_state():
-    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}}
+    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "costs": {}}
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
             state.update(json.load(f))
@@ -150,7 +152,7 @@ def save_state(state):
     def dump(x):
         return json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = ['{\n"cursor":%d' % state["cursor"]]
-    for section in ("chars", "done", "points", "queue", "runs", "stars"):
+    for section in ("chars", "costs", "done", "points", "queue", "runs", "stars"):
         rows = ",\n".join("%s:%s" % (dump(k), dump(v)) for k, v in sorted(state[section].items()))
         out.append(',\n"%s":{\n%s\n}' % (section, rows))
     out.append("\n}\n")
@@ -391,15 +393,39 @@ def read_reports(client, state, counts):
         print("로그 %s: DB %.1f" % (code, client.rate["databasePointsSpentThisHour"]))
 
 
+def measure_costs(client, state):
+    """특성별 순위 한 페이지가 DB 포인트를 얼마나 쓰는지 한 번만 잰다. 싸면 로그 대신 이 목록으로 모은다."""
+    if state["costs"]:
+        return
+    costs = {}
+    for label, region in (("world", None), ("kr", REGION)):
+        client.query("{ %s }" % RATE)
+        before = client.rate["databasePointsSpentThisHour"]
+        try:
+            block = client.query(SPEC_RANK_QUERY, e=3337, c="Shaman", s="Enhancement", r=region)
+            block = block["worldData"]["encounter"]["characterRankings"]
+            rows = block.get("rankings") or []
+            first = {k: rows[0].get(k) for k in ("amount", "class", "spec")} if rows else str(block)[:150]
+            costs[label] = {"rows": len(rows), "more": block.get("hasMorePages"), "first": first}
+        except (ApiError, KeyError, TypeError, AttributeError) as e:
+            costs[label] = {"error": str(e)[:150]}
+        client.query("{ %s }" % RATE)
+        costs[label]["db"] = round(client.rate["databasePointsSpentThisHour"] - before, 2)
+    state["costs"] = costs
+    print("::notice title=COST::%s" % json.dumps(costs, ensure_ascii=False))
+
+
 def main():
     state = load_state()
     before = len(state["chars"])
     counts = {"reports": 0, "failed": 0, "stars": 0}
-    error = None
+    error = stars_db = None
     client = Client()
     try:
         client.wait_for_reset()
+        measure_costs(client, state)
         read_stars(client, state, counts)
+        stars_db = client.rate["databasePointsSpentThisHour"]
         if len(state["queue"]) < QUEUE_ENOUGH:
             discover(client, state)
         read_reports(client, state, counts)
@@ -418,6 +444,9 @@ def main():
     summary = "로그 %d개 처리, 실패 %d개, 유저 %d명(+%d) [%s], 대기 %d개, 종료: %s, 사용량 %s" % (
         counts["reports"], counts["failed"], total, total - before, per_zone, len(state["queue"]), stop, client.rate)
     print("::notice title=WCL::" + summary)
+    if stars_db is not None and counts["reports"]:
+        print("::notice title=REPORT COST::로그 하나에 DB %.2f" % (
+            (client.rate["databasePointsSpentThisHour"] - stars_db) / counts["reports"]))
     for zone_id in BOSS_COUNT:
         samples = get_samples(state, zone_id)
         if len(samples) >= MIN_SAMPLES:
