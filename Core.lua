@@ -104,7 +104,7 @@ end
 
 local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
 
--- 지금 툴팁에서 정리할 줄: { guid, class, faction = 진영 줄, target = 직업 줄, levelLine, level, race }
+-- 지금 툴팁에서 정리할 줄: { guid, class, faction = 진영 줄, target = 직업 줄, levelLine, level, race, guildLine }
 local merged
 
 -- 툴팁을 그리기 전에 두 줄을 찾는다. 길드 이름이 직업 이름과 같을 수 있어 진영 줄에서 거꾸로 찾는다.
@@ -129,6 +129,7 @@ local function FindLines(tooltip, data)
             local level, race = text:match(LEVEL_PATTERN)
             if level then
                 merged.levelLine, merged.level, merged.race = line, level, race
+                if i > 2 then merged.guildLine = data.lines[i - 1] end -- 이름(첫 줄)과 레벨 사이
                 return
             end
         end
@@ -152,6 +153,15 @@ local function WriteMergedLine()
     return true
 end
 
+local function WriteGuildLine(tooltip)
+    local line = merged.guildLine
+    local _, unit = tooltip:GetUnit()
+    if not line or not line.lineIndex or isSecret(unit) or not unit then return end
+    local guild = GetGuildInfo(unit)
+    if isSecret(guild) or not guild then return end
+    _G["GameTooltipTextLeft" .. line.lineIndex]:SetText("<" .. line.leftText .. ">")
+end
+
 -- 마우스를 올린 동안 살펴보기가 끝나 특성을 알게 되면 바로 바꾼다
 local elapsed = 0
 GameTooltip:HookScript("OnUpdate", function(tooltip, delta)
@@ -172,6 +182,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tool
     if tooltip ~= GameTooltip then return end
     if merged and merged.target.lineIndex then
         WriteMergedLine()
+        WriteGuildLine(tooltip)
         if merged.levelLine and merged.levelLine.lineIndex then
             _G["GameTooltipTextLeft" .. merged.levelLine.lineIndex]:SetText(merged.level)
         end
