@@ -4,15 +4,19 @@ import requests
 CLIENT_ID = os.environ["WCL_CLIENT_ID"]
 CLIENT_SECRET = os.environ["WCL_CLIENT_SECRET"]
 
-# Cloudflare 차단을 피하기 위한 일반 브라우저 User-Agent 설정
+BASE_URL = "https://www.warcraftlogs" + ".com"
+TOKEN_URL = BASE_URL + "/oauth/token"
+API_URL = BASE_URL + "/api/v2/client"
+
 session = requests.Session()
 session.headers.update({
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Accept": "application/json"
 })
 
-# 1. 인증 토큰 발급 (정확한 /oauth/token 경로 사용)
+# 1. 인증 토큰 발급
 token_res = session.post(
-    "https://warcraftlogs.com",
+    TOKEN_URL,
     auth=(CLIENT_ID, CLIENT_SECRET),
     data={"grant_type": "client_credentials"}
 )
@@ -41,7 +45,7 @@ page = 1
 
 while True:
     res = session.post(
-        "https://warcraftlogs.com",
+        API_URL,
         json={"query": query, "variables": {"page": page}},
         headers=api_headers
     )
