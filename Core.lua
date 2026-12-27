@@ -165,6 +165,7 @@ end
 --   기루 사제 (774암사)
 --   <길드명>
 --   얼라이언스 인간 레벨60 (진영에만 색)
+-- NPC도 레벨과 세력을 한 줄로 합친다: "아이언포지 레벨55", "야수 레벨10"
 ---------------------------------------------------------------------------
 local FACTION_COLORS = {
     [FACTION_ALLIANCE] = "|cff20ff20", -- 초록
@@ -178,15 +179,53 @@ end
 
 local LEVEL_PATTERN = "^(%S+ %S+) (.+) %(" .. PLAYER .. "%)$" -- "레벨 58", "인간"
 
+local NPC_LEVEL_PATTERN = "^" .. LEVEL .. " (%S+)%s*(.*)$" -- "55", "야수"
+local NPC_GUIDS = { Creature = true, Vehicle = true, Pet = true }
+
+local NOT_FACTION = {} -- 레벨 바로 아래에 올 수 있지만 세력 이름이 아닌 줄
+for _, name in ipairs({ "PVP_ENABLED", "CORPSE", "TAMEABLE", "NOT_TAMEABLE", "PVP_RANK_CIVILIAN", "UNIT_SKINNABLE_LEATHER",
+    "UNIT_SKINNABLE_HERB", "UNIT_SKINNABLE_ROCK", "UNIT_SKINNABLE_BOLTS" }) do
+    if _G[name] then NOT_FACTION[_G[name]] = true end
+end
+
 -- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction, pvp }, text = 레벨 줄에 쓸 글자
 local merged
+
+local function FindNPCLines(guid, lines)
+    local found
+    for i = 2, #lines do
+        local line = lines[i]
+        local text = line.leftText
+        if isSecret(text) then return end
+        if text and not found then
+            local level, kind = text:match(NPC_LEVEL_PATTERN)
+            if level then
+                found = { guid = guid, level = line, text = (kind ~= "" and kind .. " " or "") .. LEVEL .. level }
+                local below = lines[i + 1]
+                local faction = below and below.leftText
+                if isSecret(faction) then return end
+                if faction and faction ~= "" and not NOT_FACTION[faction]
+                    and (below.type or 0) == Enum.TooltipDataLineType.None then
+                    found.faction = below
+                    local color = FACTION_COLORS[faction]
+                    found.text = (color and color .. faction .. "|r" or faction) .. " " .. found.text
+                end
+            end
+        elseif text == PVP_ENABLED then
+            found.pvp = line
+        end
+    end
+    merged = found
+end
 
 -- 툴팁을 그리기 전에 줄을 찾는다. 길드 이름이 직업 이름과 같을 수 있어 진영 줄에서 거꾸로 찾는다.
 local function FindLines(tooltip, data)
     if tooltip ~= GameTooltip then return end
     merged = nil
     local guid = data.guid
-    if isSecret(guid) or type(guid) ~= "string" or guid:sub(1, 7) ~= "Player-" then return end
+    if isSecret(guid) or type(guid) ~= "string" then return end
+    if NPC_GUIDS[guid:match("^%a+")] then return FindNPCLines(guid, data.lines) end
+    if guid:sub(1, 7) ~= "Player-" then return end
     local faction, class, pvp
     for i = #data.lines, 1, -1 do
         local line = data.lines[i]
@@ -265,8 +304,10 @@ TooltipDataProcessor.AddLinePreCall(TooltipDataProcessor.AllTypes, SkipLine)
 TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tooltip)
     if tooltip ~= GameTooltip then return end
     if merged then
-        WriteName()
-        WriteGuild(tooltip)
+        if merged.class then -- 유저
+            WriteName()
+            WriteGuild(tooltip)
+        end
         SetLine(merged.level, merged.text)
     end
     AddWCLToTooltip(tooltip)
