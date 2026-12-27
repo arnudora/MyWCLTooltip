@@ -2,7 +2,8 @@ name: Update WCL Data
 
 on:
   schedule:
-    - cron: '23 * * * *'  # 매시 23분. API 한도가 시간 단위라 매시간 조금씩 이어서 수집
+    # GitHub 예약은 늦거나 빠질 수 있어 시간당 두 번 건다. API 한도가 남아 있을 때만 수집하므로 겹쳐도 안전하다.
+    - cron: '23,53 * * * *'
   workflow_dispatch:
   push:                   # 수집 스크립트를 고치면 바로 한 번 실행
     branches: [main]
