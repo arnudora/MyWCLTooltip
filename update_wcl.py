@@ -4,12 +4,18 @@ import requests
 CLIENT_ID = os.environ["WCL_CLIENT_ID"]
 CLIENT_SECRET = os.environ["WCL_CLIENT_SECRET"]
 
-# 1. 인증 토큰 발급 (클래식/포에버 API 엔드포인트)
+# 1. 인증 토큰 발급 (메인 도메인 https://warcraftlogs.com 사용)
 token_res = requests.post(
     "https://warcraftlogs.com",
     auth=(CLIENT_ID, CLIENT_SECRET),
     data={"grant_type": "client_credentials"}
 )
+
+if token_res.status_code != 200:
+    print("토큰 발급 실패 상태코드:", token_res.status_code)
+    print("응답 내용:", token_res.text)
+    exit(1)
+
 access_token = token_res.json()["access_token"]
 headers = {"Authorization": f"Bearer {access_token}"}
 
@@ -60,3 +66,5 @@ with open("Data.lua", "w", encoding="utf-8") as f:
     for name, score in sorted(player_scores.items()):
         f.write(f'    ["{name}"] = {score:.1f},\n')
     f.write("}\n")
+
+print(f"총 {len(player_scores)}명의 데이터 저장 완료!")
