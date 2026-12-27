@@ -166,7 +166,7 @@ end
 --   <길드명>
 --   얼라이언스 인간
 --   레벨 60
--- NPC도 세력을 레벨 위에 쓴다. 세력이 없는 NPC는 그대로 둔다.
+-- NPC도 세력을 레벨 위에 쓰고 칭호는 <굴뚝나무 목장조합>처럼 묶는다. 세력이 없으면 레벨 줄은 그대로 둔다.
 ---------------------------------------------------------------------------
 local FACTIONS = { [FACTION_ALLIANCE] = true, [FACTION_HORDE] = true }
 
@@ -187,7 +187,7 @@ for _, name in ipairs({ "PVP_ENABLED", "CORPSE", "TAMEABLE", "NOT_TAMEABLE", "PV
     if _G[name] then NOT_FACTION[_G[name]] = true end
 end
 
--- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction, pvp }
+-- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, title, level, faction, pvp }
 -- 게임은 레벨을 먼저, 진영을 나중에 쓰므로 두 줄의 글자를 바꿔 쓴다: top = 레벨 줄에, bottom = 진영 줄에 쓸 글자
 local merged
 
@@ -212,6 +212,12 @@ local function FindNPCLines(guid, lines)
                     top = faction and faction .. (kind ~= "" and " " .. kind or "") or text,
                     bottom = LEVEL .. " " .. level,
                 }
+                -- 이름과 레벨 사이의 줄이 칭호다. "기루의 소환수" 같은 주인 표시는 종류가 달라서 빠진다.
+                local title = i > 2 and lines[i - 1]
+                if title and title.leftText and title.leftText ~= "" and title.leftText:sub(1, 1) ~= "<"
+                    and (title.type or 0) == Enum.TooltipDataLineType.None then
+                    found.title = title
+                end
             end
         elseif text == PVP_ENABLED then
             found.pvp = line
@@ -310,6 +316,7 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tool
             WriteName()
             WriteGuild(tooltip)
         end
+        if merged.title then SetLine(merged.title, "<" .. merged.title.leftText .. ">") end
         SetLine(merged.level, merged.top)
         if merged.faction then SetLine(merged.faction, merged.bottom) end
     end
