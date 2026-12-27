@@ -4,9 +4,8 @@ import requests
 CLIENT_ID = os.environ["WCL_CLIENT_ID"]
 CLIENT_SECRET = os.environ["WCL_CLIENT_SECRET"]
 
-BASE_URL = "https://www.warcraftlogs" + ".com"
-CLASSIC_API_URL = "https://classic.warcraftlogs" + ".com/api/v2/client"
-TOKEN_URL = BASE_URL + "/oauth/token"
+TOKEN_URL = "https://www.warcraftlogs" + ".com/oauth/token"
+FOREVER_API_URL = "https://forever.warcraftlogs" + ".com/api/v2/client"
 
 session = requests.Session()
 session.headers.update({
@@ -23,68 +22,78 @@ token_res = session.post(
 access_token = token_res.json()["access_token"]
 api_headers = {"Authorization": f"Bearer {access_token}"}
 
-# 2. 사용 가능한 Zone 목록 먼저 확인
+# 2. 와우 포에버(Forever)의 레이드(Zone) 및 보스(Encounter) 목록 조회
 zones_query = """
 query {
   worldData {
     zones {
       id
       name
+      encounters {
+        id
+        name
+      }
     }
   }
 }
 """
-zones_res = session.post(CLASSIC_API_URL, json={"query": zones_query}, headers=api_headers).json()
+zones_res = session.post(FOREVER_API_URL, json={"query": zones_query}, headers=api_headers).json()
 zones = zones_res.get("data", {}).get("worldData", {}).get("zones", [])
-print("조회 가능한 Zone 목록:", zones)
+print("와우 포에버 Zone 목록:", [(z["id"], z["name"]) for z in zones])
 
-# 3. 한국 서버(KR) 랭킹 데이터 수집 (와우 포에버/클래식 활성 Zone 대상)
-player_scores = {}
+# 3. 보스별 한국 서버(KR) 랭킹 수집 -> 유저별 최고 평균(Best Perf. Avg) 계산
+player_boss_scores = {}  # { "캐릭터명": { encounter_id: 최고점수 } }
+
+rank_query = """
+query($encId: Int, $page: Int) {
+  worldData {
+    encounter(id: $encId) {
+      characterRankings(serverRegion: "KR", page: $page)
+    }
+  }
+}
+"""
 
 for z in zones:
-    z_id = z["id"]
-    query = """
-    query($zoneId: Int, $page: Int) {
-      worldData {
-        zone(id: $zoneId) {
-          rankings(serverRegion: "KR", page: $page)
-        }
-      }
-    }
-    """
-    page = 1
-    while True:
-        res = session.post(
-            CLASSIC_API_URL,
-            json={"query": query, "variables": {"zoneId": z_id, "page": page}},
-            headers=api_headers
-        ).json()
-        
-        zone_data = res.get("data", {}).get("worldData", {}).get("zone")
-        if not zone_data or not zone_data.get("rankings"):
-            break
-            
-        rankings_obj = zone_data["rankings"]
-        rankings = rankings_obj.get("rankings", [])
-        if not rankings:
-            break
-            
-        for entry in rankings:
-            name = entry.get("name")
-            score = entry.get("rankPercent")
-            if name and score is not None:
-                if name not in player_scores or score > player_scores[name]:
-                    player_scores[name] = score
-                    
-        if not rankings_obj.get("hasMorePages") or page >= 20:
-            break
-        page += 1
+    for enc in z.get("encounters", []):
+        enc_id = enc["id"]
+        page = 1
+        while True:
+            res = session.post(
+                FOREVER_API_URL,
+                json={"query": rank_query, "variables": {"encId": enc_id, "page": page}},
+                headers=api_headers
+            ).json()
 
-# 4. Data.lua 파일 생성
+            enc_data = res.get("data", {}).get("worldData", {}).get("encounter")
+            if not enc_data or not enc_data.get("characterRankings"):
+                break
+
+            rank_obj = enc_data["characterRankings"]
+            rankings = rank_obj.get("rankings", [])
+            if not rankings:
+                break
+
+            for entry in rankings:
+                name = entry.get("name")
+                score = entry.get("rankPercent")
+                if name and score is not None:
+                    if name not in player_boss_scores:
+                        player_boss_scores[name] = {}
+                    prev = player_boss_scores[name].get(enc_id, 0)
+                    if score > prev:
+                        player_boss_scores[name][enc_id] = score
+
+            if not rank_obj.get("hasMorePages") or page >= 15:
+                break
+            page += 1
+
+# 4. Data.lua 파일 생성 (보스별 최고 점수 평균 저장)
 with open("Data.lua", "w", encoding="utf-8") as f:
     f.write("MyWCLData = {\n")
-    for name, score in sorted(player_scores.items()):
-        f.write(f'    ["{name}"] = {score:.1f},\n')
+    for name, scores_dict in sorted(player_boss_scores.items()):
+        avg_score = sum(scores_dict.values()) / len(scores_dict)
+        f.write(f'    ["{name}"] = {avg_score:.1f},\n')
     f.write("}\n")
 
-print(f"총 {len(player_scores)}명의 데이터 저장 완료!")
+print(f"총 {len(player_boss_scores)}명의 와우 포에버 로그 저장 완료!")
