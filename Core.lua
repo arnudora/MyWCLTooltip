@@ -53,6 +53,47 @@ function ns.GetGearAndSpec(guid)
     return player.s, SPECS[player.c] and SPECS[player.c][player.tr], player.c -- tr: 점수를 가장 많이 준 트리
 end
 
+local function Paint(text, r, g, b)
+    return string.format("|cff%02x%02x%02x%s|r", math.floor(r * 255 + 0.5), math.floor(g * 255 + 0.5), math.floor(b * 255 + 0.5), text)
+end
+
+local function PaintUnknown(text)
+    return Paint(text, 0.5, 0.5, 0.5) -- 모르는 값은 회색
+end
+
+-- Gearscore_Forever와 같은 점수 색: 회색 → 흰색 → 초록 → 파랑 → 보라 → 주황, 2000점 위는 분홍.
+-- 단계마다 { 빨강, 초록, 파랑 }이고 각 색은 { 처음 값, 1점마다 바뀌는 양 }
+local SCORE_COLORS = {
+    { { 0.55, 0.00045 },  { 0.55, 0.00045 },  { 0.55, 0.00045 } },
+    { { 1, -0.00088 },    { 1, 0 },           { 1, -0.001 } },
+    { { 0.12, -0.00012 }, { 1, -0.0005 },     { 0, 0.001 } },
+    { { 0, 0.00069 },     { 0.5, -0.00022 },  { 1, -0.00003 } },
+    { { 0.69, 0.00025 },  { 0.28, 0.00019 },  { 0.97, -0.00096 } },
+    { { 0.94, 0.00006 },  { 0.47, -0.00047 }, { 0, 0 } },
+}
+
+local function GetScoreColor(score)
+    if score <= 0 then return 0.55, 0.55, 0.55 end
+    if score > 2000 then return 1, 0.41, 0.71 end
+    -- 한 단계의 점수 폭은 그 애드온이 지금까지 본 최고 점수에 따라 넓어진다
+    local best = tonumber(GearscoreForeverDB and GearscoreForeverDB.maxScoreSeen) or 0
+    local step = math.min(325, math.max(200, math.ceil(best / 5.5 / 25) * 25))
+    score = math.min(score, step * 6 - 1)
+    local tier = math.ceil(score / step)
+    local over = score - (tier - 1) * step
+    local function Channel(c)
+        return math.max(0, math.min(1, c[1] + over * c[2]))
+    end
+    local color = SCORE_COLORS[tier]
+    return Channel(color[1]), Channel(color[2]), Channel(color[3])
+end
+
+-- 색을 입힌 기어스코어. 모르면 회색 ---
+function ns.FormatScore(score)
+    if not score then return PaintUnknown("---") end
+    return Paint(score, GetScoreColor(score))
+end
+
 local ZONES_ORDER = {
     { key = "onyxia", label = "WCL 오닉시아" },
     { key = "barrow", label = "WCL 지하굴" },
@@ -110,9 +151,8 @@ local function AddWCLToTooltip(tooltip)
         lines[i] = line
     end
     for _, line in ipairs(lines) do
-        local r, g, b = 0.4, 0.4, 0.4 -- 기록 없음
-        if line.pct then r, g, b = GetParseColor(line.pct) end
-        tooltip:AddLine(line.label .. Gap(widest - line.width) .. line.value, r, g, b)
+        local value = line.pct and Paint(line.value, GetParseColor(line.pct)) or PaintUnknown(line.value)
+        tooltip:AddLine(line.label .. Gap(widest - line.width) .. value, 1, 1, 1)
     end
     added = true
     tooltip:Show()
@@ -188,7 +228,7 @@ local function WriteName()
     local class = merged.class.leftText
     local color = RAID_CLASS_COLORS[CLASS_NAMES[class]]
     -- 게임은 이 줄을 관계에 따라 초록, 파랑 등으로 칠하므로 색을 모두 직접 정한다
-    local text = color:WrapTextInColorCode(merged.name.leftText) .. "|cffffffff (" .. (score or "---") .. "|r"
+    local text = color:WrapTextInColorCode(merged.name.leftText) .. "|cffffffff (|r" .. ns.FormatScore(score)
         .. color:WrapTextInColorCode(spec or class) .. "|cffffffff)|r"
     if text == merged.nameText then return false end
     merged.nameText = text

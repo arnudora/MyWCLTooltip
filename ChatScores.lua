@@ -1,4 +1,4 @@
--- 채팅의 캐릭터 이름 뒤에 기어스코어와 특성을 붙인다. 특성은 직업 색으로 쓴다.
+-- 채팅의 캐릭터 이름 뒤에 기어스코어와 특성을 붙인다. 점수는 점수 색, 특성은 직업 색으로 쓴다.
 -- 804복술: 둘 다 앎 / ---복술: 점수를 모름 / ---주술사: 특성을 모름
 
 local _, ns = ...
@@ -15,7 +15,7 @@ local function AddGear(_, decoratedName, _, name, _, _, _, _, _, _, _, _, _, gui
     end
     local color = class and RAID_CLASS_COLORS[class]
     if not spec or not color then return decoratedName end
-    return decoratedName .. " (" .. (score or "---") .. color:WrapTextInColorCode(spec) .. ")"
+    return decoratedName .. " (" .. ns.FormatScore(score) .. color:WrapTextInColorCode(spec) .. ")"
 end
 
 ChatFrameUtil.AddSenderNameFilter(AddGear)
