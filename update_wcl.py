@@ -354,10 +354,18 @@ def best_star(ranking):
     return best.get("spec"), best["rankPercent"], best
 
 
+def main_metric(state, name, zone_id):
+    """이 레이드에서 가장 많은 보스를 잡은 특성이 힐러면 hps"""
+    bosses = state["chars"].get(name, {}).get(str(zone_id), {})
+    specs = [(sum(b in bosses for b in runs), spec) for spec, runs in state["runs"].get(name, {}).items()]
+    return "hps" if specs and max(specs)[1] in HEALERS else "dps"
+
+
 def read_stars(client, state, counts):
-    """사이트의 올스타 퍼센트를 받는다. 힐러는 딜 기준으로 물었을 때 특성으로 알아채고 힐 기준으로 다시 묻는다."""
+    """사이트의 올스타 퍼센트를 받는다. 기준(딜, 힐)이 틀리면 사이트가 빈 값을 주므로 다른 기준으로 한 번 더 묻는다."""
     today = int(time.time() // 86400)
-    todo = pick_lookups(state)
+    todo = [(name, zone_id, main_metric(state, name, zone_id)) for name, zone_id, _ in pick_lookups(state)]
+    retried = set()
     while todo:
         room = int((client.rate["databaseLimitPerHour"] - client.rate["databasePointsSpentThisHour"] - DB_RESERVE) // LOOKUP_COST)
         batch, todo = todo[:min(room, LOOKUP_BATCH)], todo[min(room, LOOKUP_BATCH):]
@@ -376,8 +384,9 @@ def read_stars(client, state, counts):
         for i, (name, zone_id, metric) in enumerate(batch):
             ranking = (chars.get("c%d" % i) or {}).get("zoneRankings")
             spec, pct, star = best_star(ranking if isinstance(ranking, dict) else None)
-            if metric == "dps" and spec in HEALER_SPECS:
-                todo.append((name, zone_id, "hps"))
+            if (not star or (metric == "dps" and spec in HEALER_SPECS)) and chars and (name, zone_id) not in retried:
+                retried.add((name, zone_id))
+                todo.append((name, zone_id, "hps" if metric == "dps" else "dps"))
                 continue
             if star:
                 keep_points(state, name, zone_id, chars["c%d" % i])
