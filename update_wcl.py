@@ -1,6 +1,5 @@
 import os
 import time
-import bisect
 import requests
 
 CLIENT_ID = os.environ["WCL_CLIENT_ID"]
@@ -36,56 +35,34 @@ for z_id in TARGET_ZONES:
     for enc in z_data.get("encounters", []):
         encounters.append((z_data.get("name"), enc["id"], enc["name"]))
 
-print(f"총 {len(encounters)}개 보스 대상 한국 유저 100% 수집 시작")
-
-# 3. 보스별 글로벌 기준표(DPS 샘플) + 한국(KR) 유저 전원 수집
-global_query = """
-query($encId: Int, $page: Int) {
-  worldData {
-    encounter(id: $encId) {
-      characterRankings(page: $page)
-    }
-  }
-}
-"""
-
+# 3. 한국(KR - pvp) 서버의 탱커/딜러(dps) + 힐러(hps) 100% 수집
 kr_query = """
-query($encId: Int, $slug: String, $page: Int) {
+query($encId: Int, $metric: CharacterRankingMetricType, $page: Int) {
   worldData {
     encounter(id: $encId) {
-      characterRankings(serverRegion: "KR", serverSlug: $slug, page: $page)
+      characterRankings(serverRegion: "KR", serverSlug: "pvp", page: $page, metric: $metric)
     }
   }
 }
 """
 
-KR_SLUGS = ["pvp", "normal", "roleplay", "roleplay-pvp"]
-SAMPLE_PAGES = [1, 5, 15, 30]
 player_boss_scores = {}
 
 for z_name, enc_id, enc_name in encounters:
-    # 3-1. 글로벌 순위 분포 샘플링 (1, 5, 15, 30페이지의 DPS를 표본으로 삼아 글로벌 백분위 산출)
-    global_amounts = []
-    for sample_page in SAMPLE_PAGES:
-        g_res = session.post(FOREVER_API_URL, json={"query": global_query, "variables": {"encId": enc_id, "page": sample_page}}, headers=api_headers).json()
-        if "errors" in g_res:
-            break
-        g_ranks = g_res.get("data", {}).get("worldData", {}).get("encounter", {}).get("characterRankings", {}).get("rankings", [])
-        if not g_ranks:
-            break
-        for r in g_ranks:
-            if r.get("amount"):
-                global_amounts.append(r["amount"])
-        time.sleep(0.1)
-    global_amounts.sort()
-
-    # 3-2. 한국(KR) 4개 서버의 모든 한국 유저 100% 수집
-    for slug in KR_SLUGS:
+    for metric in ["dps", "hps"]:
+        enc_entries = []
         page = 1
         while True:
-            k_res = session.post(FOREVER_API_URL, json={"query": kr_query, "variables": {"encId": enc_id, "slug": slug, "page": page}}, headers=api_headers).json()
+            k_res = session.post(
+                FOREVER_API_URL,
+                json={"query": kr_query, "variables": {"encId": enc_id, "metric": metric, "page": page}},
+                headers=api_headers
+            ).json()
+
             if "errors" in k_res:
+                print(f"[{enc_name} - {metric}] 에러:", k_res["errors"][0]["message"])
                 break
+
             rank_obj = k_res.get("data", {}).get("worldData", {}).get("encounter", {}).get("characterRankings", {})
             rankings = rank_obj.get("rankings", [])
             if not rankings:
@@ -93,17 +70,19 @@ for z_name, enc_id, enc_name in encounters:
 
             for entry in rankings:
                 name = entry.get("name")
-                amt = entry.get("amount", 0)
-                if not name:
-                    continue
+                if name:
+                    enc_entries.append(name)
 
-                # 글로벌 표본 대비 상위 몇 퍼센트인지 계산
-                if global_amounts:
-                    pos = bisect.bisect_left(global_amounts, amt)
-                    pct = max(1.0, min(99.9, (pos / len(global_amounts)) * 100.0))
-                else:
-                    pct = 50.0
+            if not rank_obj.get("hasMorePages"):
+                break
+            page += 1
+            time.sleep(0.1)
 
+        # 역할군(탱/딜 또는 힐) 내 순위 기준으로 상위 퍼센트 계산
+        total = len(enc_entries)
+        if total > 0:
+            for idx, name in enumerate(enc_entries):
+                pct = max(1.0, min(99.9, (1.0 - (idx / total)) * 100.0))
                 names = {name}
                 if " " in name:
                     names.add(name.split()[0])
@@ -111,13 +90,9 @@ for z_name, enc_id, enc_name in encounters:
                 for n in names:
                     if n not in player_boss_scores:
                         player_boss_scores[n] = {}
+                    # 딜과 힐 기록이 모두 있는 하이브리드 직업은 더 높은 퍼센트 반영
                     if pct > player_boss_scores[n].get(enc_id, 0):
                         player_boss_scores[n][enc_id] = pct
-
-            if not rank_obj.get("hasMorePages"):
-                break
-            page += 1
-            time.sleep(0.1)
 
 # 4. Data.lua 파일 생성
 with open("Data.lua", "w", encoding="utf-8") as f:
@@ -127,4 +102,4 @@ with open("Data.lua", "w", encoding="utf-8") as f:
         f.write(f'    ["{name}"] = {avg_score:.1f},\n')
     f.write("}\n")
 
-print(f"한국 유저 총 {len(player_boss_scores)}명의 글로벌 기준 로그 저장 완료!")
+print(f"한국 유저(탱/딜/힐 전원) 총 {len(player_boss_scores)}명 수집 완료!")
