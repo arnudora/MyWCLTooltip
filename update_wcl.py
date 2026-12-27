@@ -2,7 +2,6 @@
 
 1) 보스별 KR 랭킹 페이지에서 로그(report) 코드를 찾는다. (1페이지 = 100명, 약 1포인트)
 2) 로그의 rankings를 조회해 공대원 전원의 공식 rankPercent를 받는다. (전 세계 같은 특성 기준)
-   PRIORITY에 적은 캐릭터는 매번 맨 먼저 점수를 받고, 그 캐릭터의 로그를 대기열 맨 앞에 둔다.
 3) 캐릭터별로 보스마다 최고 퍼센트를 state.json에 쌓고, 레이드별 평균을 Data.lua에 쓴다.
 
 API 한도는 시간당 일반 1000 / DB 250포인트다. 한도 직전에 멈추고 다음 실행에서 이어간다.
@@ -16,8 +15,6 @@ import time
 import requests
 
 REGION = "KR"
-PRIORITY = [("기루 사제", "pvp")]  # 먼저 수집할 캐릭터: (이름, WCL 주소에 나오는 서버)
-PRIORITY_WEIGHT = 10 ** 6
 ZONES = {3002: "hyjal", 3003: "barrow", 3001: "onyxia"}
 # 레이드별 포인트 배분 비율
 ZONE_WEIGHT = {3002: 0.5, 3003: 0.3, 3001: 0.2}
@@ -38,9 +35,6 @@ RATE = ("rateLimitData { limitPerHour pointsSpentThisHour "
 ZONE_QUERY = "query($z:Int){ %s worldData { zone(id:$z) { encounters { id } } } }" % RATE
 RANK_QUERY = ("query($e:Int,$p:Int,$m:CharacterRankingMetricType,$r:String){ %s worldData { encounter(id:$e) "
               "{ characterRankings(page:$p, metric:$m, serverRegion:$r) } } }" % RATE)
-CHARACTER_QUERY = ("query($n:String,$s:String,$r:String){ %s characterData { character(name:$n, serverSlug:$s, serverRegion:$r) "
-                   "{ name recentReports(limit:10) { data { code zone { id } } } %s } } }" % (RATE, " ".join(
-                       "z%d: zoneRankings(zoneID:%d, compare:Rankings, timeframe:Historical)" % (z, z) for z in ZONES)))
 REPORT_QUERY = ("query($c:String){ %s reportData { report(code:$c) "
                 "{ rankings(compare:Rankings, timeframe:Historical) } } }" % RATE)
 
@@ -62,7 +56,6 @@ class Client:
         res.raise_for_status()
         self.http.headers["Authorization"] = "Bearer " + res.json()["access_token"]
         self.rate = None
-        self.ignore_reserve = False  # 적은 포인트로 끝나는 우선 수집은 예비분까지 쓴다
         self.deadline = time.time() + MAX_SECONDS
 
     @property
@@ -73,7 +66,7 @@ class Client:
         if time.time() > self.deadline:
             raise OutOfPoints("실행 시간 제한")
         r = self.rate
-        if r and not self.ignore_reserve and (r["limitPerHour"] - r["pointsSpentThisHour"] < POINT_RESERVE
+        if r and (r["limitPerHour"] - r["pointsSpentThisHour"] < POINT_RESERVE
                   or r["databaseLimitPerHour"] - r["databasePointsSpentThisHour"] < DB_RESERVE):
             raise OutOfPoints("포인트 %.0f/%s, DB %.0f/%s" % (
                 r["pointsSpentThisHour"], r["limitPerHour"],
@@ -170,50 +163,6 @@ def write_data(state):
     return len(lines) - 2
 
 
-def collect_priority(client, state):
-    """PRIORITY 캐릭터의 보스별 최고 점수를 바로 받고, 최근 로그를 대기열 맨 앞에 넣는다."""
-    client.ignore_reserve = True
-    try:
-        for name, server in PRIORITY:
-            try:
-                data = client.query(CHARACTER_QUERY, n=name, s=server, r=REGION)
-                character = (data.get("characterData") or {}).get("character")
-                if not character:
-                    print("::warning title=WCL::%s: 캐릭터를 찾지 못함" % name)
-                    continue
-                bosses = apply_character(state, character)
-                queued = queue_reports(state, character)
-                print("::notice title=WCL::%s: 보스 %d개 점수 반영, 로그 %d개 우선 대기" % (name, bosses, queued))
-            except ApiError as e:  # 한 캐릭터 때문에 전체 수집을 멈추지 않는다
-                print("::warning title=WCL::%s 건너뜀: %s" % (name, e))
-    finally:
-        client.ignore_reserve = False
-
-
-def apply_character(state, character):
-    bosses = 0
-    for zone_id in ZONES:
-        block = character.get("z%d" % zone_id)
-        for row in (block.get("rankings") if isinstance(block, dict) else None) or []:
-            enc, pct = (row.get("encounter") or {}).get("id"), row.get("rankPercent")
-            if not enc or not isinstance(pct, (int, float)):  # 잡지 않은 보스는 null
-                continue
-            scores = state["chars"].setdefault(character["name"], {}).setdefault(str(zone_id), {})
-            scores[str(enc)] = max(pct, scores.get(str(enc), 0))
-            bosses += 1
-    return bosses
-
-
-def queue_reports(state, character):
-    queued = 0
-    for report in (character.get("recentReports") or {}).get("data") or []:
-        code, zone_id = report.get("code"), (report.get("zone") or {}).get("id")
-        if code and zone_id in ZONES and code not in state["done"]:
-            state["queue"][code] = [zone_id, PRIORITY_WEIGHT]
-            queued += 1
-    return queued
-
-
 def discover(client, state):
     """랭킹 페이지를 이어서 훑으며 아직 읽지 않은 로그를 대기열에 넣는다."""
     encounters = []
@@ -304,7 +253,6 @@ def main():
     error = None
     client = Client()
     try:
-        collect_priority(client, state)
         client.wait_for_reset()
         discover(client, state)
         read_reports(client, state, counts)
