@@ -161,16 +161,14 @@ local function AddWCLToTooltip(tooltip)
 end
 
 ---------------------------------------------------------------------------
--- 유저 툴팁을 이렇게 정리한다. 직업, 진영, "전쟁 참여 중" 줄은 없앤다.
+-- 유저 툴팁을 이렇게 정리한다. 직업과 "전쟁 참여 중" 줄은 없앤다.
 --   기루 사제 (774암사)
 --   <길드명>
---   얼라이언스 인간 레벨60 (진영에만 색)
--- NPC도 레벨과 세력을 한 줄로 합친다: "아이언포지 레벨55", "야수 레벨10"
+--   얼라이언스 인간
+--   레벨 60
+-- NPC도 세력을 레벨 위에 쓴다. 세력이 없는 NPC는 그대로 둔다.
 ---------------------------------------------------------------------------
-local FACTION_COLORS = {
-    [FACTION_ALLIANCE] = "|cff20ff20", -- 초록
-    [FACTION_HORDE] = "|cffff2020",    -- 빨강
-}
+local FACTIONS = { [FACTION_ALLIANCE] = true, [FACTION_HORDE] = true }
 
 local CLASS_NAMES = {} -- "성기사" → "PALADIN"
 for _, names in ipairs({ LOCALIZED_CLASS_NAMES_MALE, LOCALIZED_CLASS_NAMES_FEMALE }) do
@@ -189,7 +187,8 @@ for _, name in ipairs({ "PVP_ENABLED", "CORPSE", "TAMEABLE", "NOT_TAMEABLE", "PV
     if _G[name] then NOT_FACTION[_G[name]] = true end
 end
 
--- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction, pvp }, text = 레벨 줄에 쓸 글자
+-- 지금 툴팁에서 정리할 줄: { guid, class, name, guild, level, faction, pvp }
+-- 게임은 레벨을 먼저, 진영을 나중에 쓰므로 두 줄의 글자를 바꿔 쓴다: top = 레벨 줄에, bottom = 진영 줄에 쓸 글자
 local merged
 
 local function FindNPCLines(guid, lines)
@@ -201,16 +200,18 @@ local function FindNPCLines(guid, lines)
         if text and not found then
             local level, kind = text:match(NPC_LEVEL_PATTERN)
             if level then
-                found = { guid = guid, level = line, text = (kind ~= "" and kind .. " " or "") .. LEVEL .. level }
                 local below = lines[i + 1]
                 local faction = below and below.leftText
                 if isSecret(faction) then return end
-                if faction and faction ~= "" and not NOT_FACTION[faction]
-                    and (below.type or 0) == Enum.TooltipDataLineType.None then
-                    found.faction = below
-                    local color = FACTION_COLORS[faction]
-                    found.text = (color and color .. faction .. "|r" or faction) .. " " .. found.text
+                if not faction or faction == "" or NOT_FACTION[faction]
+                    or (below.type or 0) ~= Enum.TooltipDataLineType.None then
+                    faction, below = nil, nil
                 end
+                found = {
+                    guid = guid, level = line, faction = below,
+                    top = faction and faction .. (kind ~= "" and " " .. kind or "") or text,
+                    bottom = LEVEL .. " " .. level,
+                }
             end
         elseif text == PVP_ENABLED then
             found.pvp = line
@@ -234,7 +235,7 @@ local function FindLines(tooltip, data)
         if isSecret(text) then return end
         if text and not faction and text == PVP_ENABLED then
             pvp = line
-        elseif text and not faction and FACTION_COLORS[text] then
+        elseif text and not faction and FACTIONS[text] then
             faction = line
         elseif text and faction and not class and CLASS_NAMES[text] then
             class = line
@@ -246,7 +247,7 @@ local function FindLines(tooltip, data)
                 merged = {
                     guid = guid, class = class, faction = faction, pvp = pvp, level = line, name = name,
                     guild = i > 2 and data.lines[i - 1] or nil, -- 이름(첫 줄)과 레벨 사이
-                    text = FACTION_COLORS[faction.leftText] .. faction.leftText .. "|r " .. race .. " " .. level:gsub(" ", ""),
+                    top = faction.leftText .. " " .. race, bottom = level,
                 }
                 return
             end
@@ -257,7 +258,7 @@ end
 -- true를 돌려주면 그 줄은 툴팁에 들어가지 않는다
 local function SkipLine(tooltip, line)
     return tooltip == GameTooltip and merged ~= nil
-        and (line == merged.faction or line == merged.class or line == merged.pvp)
+        and (line == merged.class or line == merged.pvp)
 end
 
 local function SetLine(line, text)
@@ -309,7 +310,8 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tool
             WriteName()
             WriteGuild(tooltip)
         end
-        SetLine(merged.level, merged.text)
+        SetLine(merged.level, merged.top)
+        if merged.faction then SetLine(merged.faction, merged.bottom) end
     end
     AddWCLToTooltip(tooltip)
 end)
