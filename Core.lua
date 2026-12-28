@@ -32,7 +32,7 @@ local SPECS = {
     SHAMAN  = { "정술", "고술", "복술" },
     MAGE    = { "비법", "화법", "냉법" },
     WARLOCK = { "고흑", "악흑", "파흑" },
-    DRUID   = { "조드", "드루이드", "회드" }, -- 야성은 탱과 딜을 구분했을 때만 탱야드, 딜야드
+    DRUID   = { "조드", "드루이드", "회드" }, -- 야성은 탱과 딜을 구분했을 때만 탱야드, 딜야드로 쓴다
 }
 
 -- Gearscore_Forever는 내 캐릭터를 기록하지 않는다. 대신 길드나 파티에 내 점수를 공유할 때
@@ -49,12 +49,19 @@ listener:SetScript("OnEvent", function(_, _, prefix, text)
 end)
 
 ---------------------------------------------------------------------------
--- 야성 드루이드의 탱/딜 구분. 한쪽 특성만 찍었을 때만 정하고, 섞였거나 둘 다 없으면 정하지 않는다.
--- 로그에 남은 실제 야드 136명의 특성으로 확인한 기준이다(2026-12-28).
+-- 야성 드루이드의 탱/딜 구분. 한쪽 특성만 찍었으면 특성으로, 둘 다 찍었으면 입은 장비로 정한다.
+-- 둘 다 안 찍었거나 장비도 애매하면 정하지 않는다.
+-- 로그에 남은 실제 야드의 특성(136명)과 장비(약 100명)로 확인한 기준이다(2026-12-28).
 ---------------------------------------------------------------------------
 local BEAR_NODES = { 104954, 104942, 104956 } -- 자연의 반응력, 두꺼운 가죽, 원시 이빨
 local CAT_NODES = { 113563, 104951 }          -- 힘의 전환, 포식자의 절제
-local READ_DELAYS = { 0, 0.3, 1 }             -- 특성은 INSPECT_READY보다 조금 늦게 채워질 수 있다
+local BEAR, CAT, HYBRID = "탱야드", "딜야드", "둘 다"
+
+-- 탱 장비는 방어 숙련도가 25 이상, 딜 장비는 15 이하였다. 레벨 60 레이드 장비로만 확인해서 그 아래 레벨은 보지 않는다.
+local BEAR_DEFENSE, CAT_DEFENSE, GEAR_LEVEL, MIN_ITEMS = 25, 15, 60, 12
+local GEAR_SLOTS = { 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18 } -- 속옷과 휘장은 뺀다
+local ON_EQUIP = ITEM_SPELL_TRIGGER_ONEQUIP or "착용 효과:"
+local GEAR_STATS = { ["체력"] = "stamina", ["힘"] = "damage", ["민첩"] = "damage", ["민첩성"] = "damage" }
 
 local function HasAny(configID, nodeIDs)
     for _, nodeID in ipairs(nodeIDs or {}) do
@@ -75,13 +82,83 @@ local function IsLoaded(configID)
     return false
 end
 
-local function ReadFeral(configID)
+local function ReadTalents(configID)
     local bear, cat = HasAny(configID, BEAR_NODES), HasAny(configID, CAT_NODES)
-    if bear ~= cat then return bear and "탱야드" or "딜야드" end
+    if bear and cat then return HYBRID end
+    return bear and BEAR or cat and CAT or nil
+end
+
+-- 입은 장비의 링크. 마법부여는 빼고 아이템 자체만 본다. 아직 다 받지 못했거나 볼 수 없으면 nil
+local function ReadLinks(unit)
+    local level = UnitLevel(unit)
+    if isSecret(level) or not level or level < GEAR_LEVEL then return nil end
+    local links = {}
+    for _, slot in ipairs(GEAR_SLOTS) do
+        local link, id = GetInventoryItemLink(unit, slot), GetInventoryItemID(unit, slot)
+        if isSecret(link) or isSecret(id) or id and not link then return nil end
+        local item = link and link:match("item:[%-%d:]+")
+        if item then links[#links + 1] = item:gsub("^item:(%d+):%d*:", "item:%1::") end
+    end
+    return #links >= MIN_ITEMS and links or nil
+end
+
+local itemStats = {} -- 링크 → { stamina, damage(힘+민첩), defense }
+
+local function ReadItem(link)
+    if itemStats[link] then return itemStats[link] end
+    local id = tonumber(link:match("%d+"))
+    if not C_Item.IsItemDataCachedByID(id) then
+        C_Item.RequestLoadItemDataByID(id)
+        return nil
+    end
+    local data = C_TooltipInfo.GetHyperlink(link)
+    if isSecret(data) or not data or not data.lines then return nil end
+    local stats = { stamina = 0, damage = 0, defense = 0 }
+    for _, line in ipairs(data.lines) do
+        local text = line.leftText
+        if isSecret(text) then return nil end
+        text = (text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|cn[^:]*:", ""):gsub("|r", "")
+        if text:sub(1, #ON_EQUIP) == ON_EQUIP then
+            local defense = text:sub(#ON_EQUIP + 1):match("^%s*방어 숙련도가%s*(%d+)만큼 증가")
+            stats.defense = stats.defense + (tonumber(defense) or 0)
+        else
+            local value, name = text:match("^%+(%d+) (.+)$") -- "+16 체력" 또는 "체력 +16"
+            if not value then name, value = text:match("^(.+) %+(%d+)$") end
+            local key = GEAR_STATS[name]
+            if key then stats[key] = stats[key] + tonumber(value) end
+        end
+    end
+    itemStats[link] = stats
+    return stats
+end
+
+-- 장비로 본 역할(애매하면 nil), 장비를 다 읽었는지
+local function JudgeGear(links)
+    local stamina, damage, defense, complete = 0, 0, 0, true
+    for _, link in ipairs(links) do
+        local stats = ReadItem(link)
+        if stats then
+            stamina, damage, defense = stamina + stats.stamina, damage + stats.damage, defense + stats.defense
+        else
+            complete = false -- 나머지도 한꺼번에 요청하도록 끝까지 돈다
+        end
+    end
+    if not complete then return nil, false end
+    if defense >= BEAR_DEFENSE then return BEAR, true end
+    if defense <= CAT_DEFENSE and stamina < damage then return CAT, true end
+    return nil, true
+end
+
+local function SaveFeral(guid, role)
+    WCLTooltipDB.feral = WCLTooltipDB.feral or {}
+    WCLTooltipDB.feral[guid] = role
 end
 
 -- 누군가(게임, Gearscore_Forever 등) 살펴보기를 하면 그 결과를 읽어 저장한다. 직접 살펴보지는 않는다.
+-- 특성은 INSPECT_READY보다 조금 늦게 채워질 수 있어 세 번 읽고, 장비 정보는 더 늦을 수 있어 몇 번 더 확인한다.
+local TALENT_DELAYS, GEAR_DELAYS = { 0, 0.3, 1 }, { 2, 4 }
 local inspectCount = 0
+local newest = {} -- guid → 그 유저를 마지막으로 살펴본 순번
 local inspector = CreateFrame("Frame")
 inspector:RegisterEvent("INSPECT_READY")
 inspector:SetScript("OnEvent", function(_, _, guid)
@@ -90,13 +167,36 @@ inspector:SetScript("OnEvent", function(_, _, guid)
     local _, class = GetPlayerInfoByGUID(guid)
     if isSecret(class) or class ~= "DRUID" then return end
     local count = inspectCount
-    for _, delay in ipairs(READ_DELAYS) do
+    newest[guid] = count
+    local talents, links, done
+
+    -- 하이브리드의 장비를 본다. 끝까지 못 읽었으면 정하지 않은 것으로 둔다
+    local function TryGear(last)
+        if done or talents ~= HYBRID then return end
+        local role, complete
+        if links then role, complete = JudgeGear(links) end
+        if complete or last then
+            done = complete
+            SaveFeral(guid, role)
+        end
+    end
+
+    for _, delay in ipairs(TALENT_DELAYS) do
         C_Timer.After(delay, function()
             -- 그사이 다른 유저를 살펴봤다면 그 유저의 특성이 읽히므로 그만둔다
             local configID = Constants.TraitConsts.INSPECT_TRAIT_CONFIG_ID
             if count ~= inspectCount or not IsLoaded(configID) then return end
-            WCLTooltipDB.feral = WCLTooltipDB.feral or {}
-            WCLTooltipDB.feral[guid] = ReadFeral(configID)
+            talents = ReadTalents(configID)
+            if talents ~= HYBRID then return SaveFeral(guid, talents) end
+            local unit = UnitTokenFromGUID and UnitTokenFromGUID(guid)
+            if isSecret(unit) then unit = nil end
+            links, done = unit and ReadLinks(unit) or links, false
+            TryGear()
+        end)
+    end
+    for i, delay in ipairs(GEAR_DELAYS) do
+        C_Timer.After(delay, function()
+            if newest[guid] == count then TryGear(i == #GEAR_DELAYS) end -- 다시 살펴봤으면 그쪽에 맡긴다
         end)
     end
 end)
@@ -104,7 +204,10 @@ end)
 local function GetFeralSpec(guid)
     if guid == UnitGUID("player") then
         local configID = C_ClassTalents.GetActiveConfigID()
-        return configID and ReadFeral(configID)
+        local talents = configID and ReadTalents(configID)
+        if talents ~= HYBRID then return talents end
+        local links = ReadLinks("player")
+        return links and (JudgeGear(links)) -- 괄호: 첫 번째 값만
     end
     return WCLTooltipDB and WCLTooltipDB.feral and WCLTooltipDB.feral[guid]
 end
