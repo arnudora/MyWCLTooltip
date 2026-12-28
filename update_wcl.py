@@ -5,10 +5,12 @@
 3) 캐릭터별로 보스마다 최고 퍼센트를 state.json에 쌓는다.
 4) 사이트의 "All Stars" 순위 퍼센트(레이드 총점의 석차)는 한 명씩만 조회할 수 있어서 매번 조금씩 받는다.
    아직 못 받은 사람은 보스 기록이 비슷한 사람들의 실제 값으로 추정한다. (Data.lua에서 이름 뒤에 Est)
+   힐러는 로그가 주는 퍼센트가 딜 기준이라 쓸 수 없다. 순위 목록의 힐량으로 올스타 포인트를 직접 계산해 추정한다.
    보스가 하나뿐인 오닉시아는 보스 퍼센트가 곧 올스타 퍼센트라서 그대로 쓴다.
 
 API 한도는 시간당 일반 1000 / DB 250포인트다. 한도 직전에 멈추고 다음 실행에서 이어간다.
 """
+import bisect
 import json
 import math
 import os
@@ -35,6 +37,7 @@ LOOKUP_DAYS = 7         # 이보다 오래된 올스타 값은 다시 받는다
 HEALER_SPECS = {"Holy", "Discipline", "Restoration"}
 NEIGHBORS = 9           # 추정할 때 참고하는 사람 수
 MIN_SAMPLES = 12        # 실제 값이 이보다 적으면 추정하지 않는다
+MIN_HEALERS = 8         # 힐러의 실제 값이 이보다 적으면 두 추정 방법을 비교하지 않는다
 MAX_PAGE = 20           # API가 허용하는 최대 랭킹 페이지
 QUEUE_ENOUGH = 500      # 읽을 로그가 이만큼 쌓여 있으면 새 로그를 찾지 않는다
 PAGES_PER_RUN = 90      # 한 번 실행할 때 훑는 랭킹 페이지 수
@@ -184,10 +187,20 @@ def zone_total(zones, zone_id):
     return sum(zones.get(str(zone_id), {}).values()) / BOSS_COUNT[zone_id]
 
 
+def wrong_metric(state, name, zone_id):
+    """딜 기준으로 물어 딜 특성 값을 받았지만 보스 대부분을 힐러로 잡은 사람"""
+    p = state["points"].get(name, {}).get(str(zone_id))
+    return bool(p) and p.get("spec") not in HEALER_SPECS and mostly_healer([b[3] for b in p["bosses"].values()])
+
+
+def mostly_healer(specs):
+    return sum(s in HEALER_SPECS for s in specs) * 2 > len(specs)
+
+
 def get_samples(state, zone_id):
     """실제 올스타 값을 받은 사람들: [(받을 때의 평균, 올스타 퍼센트)]"""
-    return sorted((s[2], s[0]) for s in (z.get(str(zone_id)) for z in state["stars"].values())
-                  if s and s[0] is not None and s[2] > 0)
+    return sorted((s[2], s[0]) for n, s in ((n, z.get(str(zone_id))) for n, z in state["stars"].items())
+                  if s and s[0] is not None and s[2] > 0 and not wrong_metric(state, n, zone_id))
 
 
 def can_estimate(state):
@@ -206,20 +219,91 @@ def estimate_error(samples):
     return errors[len(errors) // 2]
 
 
+def spec_ranks(state, zone_id):
+    """올스타 포인트를 직접 계산한 {이름: (주 특성, 그 특성의 KR 유저 중 석차 퍼센트)}. 목록이 덜 모였으면 빈 값.
+    보스 하나의 포인트 = max(100 * N, 퍼센트) + 20 * N, N = 기록 / 전 세계 1위 기록"""
+    bosses = {b for zones in state["chars"].values() for b in zones.get(str(zone_id), {})}
+    if not bosses or any(state["lists"].get(b + "|" + spec, [0])[0] == 0 for b in bosses for spec in HEALERS):
+        return {}
+    records = [(name, spec, b, runs[b]) for name, specs in state["runs"].items() for spec, runs in specs.items()
+               for b in runs if b in bosses]
+    amounts = {}
+    for _, spec, b, run in records:
+        amounts.setdefault((b, spec), []).append(run[0])
+    for values in amounts.values():
+        values.sort()
+
+    def place(values, x):
+        return 100 * bisect.bisect_left(values, x) / len(values)
+
+    # KR 석차 퍼센트를 전 세계 퍼센트로 바꾸는 표. 퍼센트를 아는 딜러와 탱커의 기록으로 만든다.
+    table = [[] for _ in range(50)]
+    for _, spec, b, (amount, pct) in records:
+        if pct is not None and spec not in HEALERS and len(amounts[b, spec]) >= 30:
+            table[int(place(amounts[b, spec], amount) // 2)].append(pct)
+    if not all(table):
+        return {}
+    table = [sorted(row)[len(row) // 2] for row in table]
+
+    points = {}
+    for name, spec, b, (amount, _) in records:
+        top = state["tops"].get(b + "|" + spec, [0])[0]
+        if top:
+            n = amount / top
+            mine = points.setdefault(spec, {})
+            mine[name] = mine.get(name, 0) + max(100 * n, table[int(place(amounts[b, spec], amount) // 2)]) + 20 * n
+    best = {}
+    for spec, people in points.items():
+        for name, p in people.items():
+            if p > best.get(name, (0,))[0]:
+                best[name] = (p, spec)
+    totals = {spec: sorted(people.values()) for spec, people in points.items()}
+    return {name: (spec, place(totals[spec], p)) for name, (p, spec) in best.items()}
+
+
+def healer_estimates(state, zone_id):
+    """힐러 추정 값과 오차: ({이름: 퍼센트}, 지금까지의 방법 오차, 새 방법 오차). 새 방법이 더 정확할 때만 값을 준다."""
+    ranks = spec_ranks(state, zone_id)
+    old = get_samples(state, zone_id)
+    real = {n: z[str(zone_id)] for n, z in state["stars"].items()
+            if n in ranks and str(zone_id) in z and z[str(zone_id)][0] is not None and not wrong_metric(state, n, zone_id)}
+    new = sorted((ranks[n][1], s[0]) for n, s in real.items())
+    healers = [(ranks[n][1], s) for n, s in real.items() if ranks[n][0] in HEALERS and s[2] > 0]
+    if len(healers) < MIN_HEALERS or len(new) < MIN_SAMPLES:
+        return {}, None, None
+
+    def error(samples, pairs):
+        errors = []
+        for x, pct in pairs:
+            rest = list(samples)
+            rest.remove((x, pct))
+            errors.append(abs(estimate(rest, x) - pct))
+        return sum(errors) / len(errors)
+
+    before = error(old, [(s[2], s[0]) for _, s in healers])
+    after = error(new, [(rank, s[0]) for rank, s in healers])
+    if after >= before:
+        return {}, before, after
+    return {n: estimate(new, rank) for n, (spec, rank) in ranks.items() if spec in HEALERS}, before, after
+
+
 def zone_scores(state):
     """{이름: {키: 퍼센트}}. 추정한 값은 키 뒤에 Est가 붙는다."""
     result = {}
     for zone_id, key in ZONES.items():
         samples = get_samples(state, zone_id) if zone_id in BOSS_COUNT else []
+        healers = healer_estimates(state, zone_id)[0] if zone_id in BOSS_COUNT else {}
         for name, zones in state["chars"].items():
             scores = zones.get(str(zone_id))
             star = state["stars"].get(name, {}).get(str(zone_id))
-            if star and star[0] is not None:
+            if star and star[0] is not None and not wrong_metric(state, name, zone_id):
                 result.setdefault(name, {})[key] = star[0]
             elif not scores:
                 continue
             elif zone_id not in BOSS_COUNT:
                 result.setdefault(name, {})[key] = max(scores.values())
+            elif name in healers:
+                result.setdefault(name, {})[key + "Est"] = healers[name]
             elif len(samples) >= MIN_SAMPLES:
                 result.setdefault(name, {})[key + "Est"] = estimate(samples, zone_total(zones, zone_id))
     return result
@@ -336,6 +420,8 @@ def pick_lookups(state):
                     order = 1
                 elif today > star[1] and zone_total(zones, zone_id) > star[2] + 0.01:
                     order = 0  # 같은 날 여러 번 묻지는 않는다
+                elif today > star[1] and wrong_metric(state, name, zone_id):
+                    order = 0
                 elif today - star[1] >= LOOKUP_DAYS:
                     order = star[1]
                 else:
@@ -384,7 +470,8 @@ def read_stars(client, state, counts):
         for i, (name, zone_id, metric) in enumerate(batch):
             ranking = (chars.get("c%d" % i) or {}).get("zoneRankings")
             spec, pct, star = best_star(ranking if isinstance(ranking, dict) else None)
-            if (not star or (metric == "dps" and spec in HEALER_SPECS)) and chars and (name, zone_id) not in retried:
+            specs = [b.get("bestSpec") or b.get("spec") for b in (ranking or {}).get("rankings") or []] if star else []
+            if (not star or (metric == "dps" and (spec in HEALER_SPECS or mostly_healer(specs)))) and chars and (name, zone_id) not in retried:
                 retried.add((name, zone_id))
                 todo.append((name, zone_id, "hps" if metric == "dps" else "dps"))
                 continue
@@ -502,6 +589,10 @@ def main():
         if len(samples) >= MIN_SAMPLES:
             print("::notice title=ALLSTAR::%s 이번 실행 %d건, 실제 값 %d명, 추정 오차(중간값) %.1f" % (
                 ZONES[zone_id], counts["stars"], len(samples), estimate_error(samples)))
+        people, old, new = healer_estimates(state, zone_id)
+        if new is not None:
+            print("::notice title=HEALERS::%s 힐러 추정 오차(평균) %.1f -> %.1f, 새 방법 적용 %d명" % (
+                ZONES[zone_id], old, new, len(people)))
     if error:
         print("::error title=WCL::" + error)
         sys.exit(1)
