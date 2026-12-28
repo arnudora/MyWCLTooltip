@@ -1,0 +1,52 @@
+name: Hourly chain
+
+# 한 시간 기다렸다가 수집(update.yml)을 시작하고, 다음 차례를 스스로 신청한다.
+# 기다리는 시간은 저장소 설정의 Environments > hourly > Wait timer(60분)가 정한다.
+on:
+  workflow_dispatch:
+  push:                     # 이 파일을 고치면 이어달리기를 시작한다
+    branches: [main]
+    paths: [.github/workflows/chain.yml]
+  schedule:                 # 끊겼을 때만 다시 잇는 예비
+    - cron: '41 * * * *'
+
+permissions:
+  actions: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  start:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the chain unless one is already waiting
+        run: |
+          waiting=$(gh run list --workflow chain.yml --status waiting --json databaseId --jq length)
+          echo "waiting: $waiting"
+          if [ "$waiting" = 0 ]; then gh workflow run chain.yml --ref main; fi
+
+  link:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: hourly
+    steps:
+      - id: guard
+        name: Stop if the wait timer is missing, so the chain can never spin
+        run: |
+          created=$(gh run view "$GITHUB_RUN_ID" --json createdAt --jq .createdAt)
+          waited=$(( ($(date +%s) - $(date -d "$created" +%s)) / 60 ))
+          echo "waited: $waited min"
+          if [ "$waited" -lt 50 ]; then echo "::error::hourly 환경에 Wait timer 60분이 없어 멈춤"; exit 1; fi
+      - name: Book the next turn
+        run: |
+          waiting=$(gh run list --workflow chain.yml --status waiting --json databaseId --jq length)
+          echo "waiting: $waiting"
+          if [ "$waiting" = 0 ]; then gh workflow run chain.yml --ref main; fi
+      - name: Collect
+        if: ${{ !cancelled() && steps.guard.outcome == 'success' }}   # 다음 차례 신청이 실패해도 이번 수집은 한다
+        run: gh workflow run update.yml --ref main
