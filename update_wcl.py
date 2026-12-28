@@ -261,30 +261,44 @@ def spec_ranks(state, zone_id):
     return {name: (spec, place(totals[spec], p)) for name, (p, spec) in best.items()}
 
 
-def healer_estimates(state, zone_id):
-    """힐러 추정 값과 오차: ({이름: 퍼센트}, 지금까지의 방법 오차, 새 방법 오차). 새 방법이 더 정확할 때만 값을 준다."""
+def curve(rank, k):
+    return 100 * (rank / 100) ** k
+
+
+def fit_curve(pairs):
+    """KR 석차 퍼센트를 올스타 퍼센트로 바꾸는 곡선의 휘어진 정도. 양 끝이 0과 100이라 하위권이 부풀려지지 않는다."""
+    return min((k / 50 for k in range(10, 151)), key=lambda k: sum(abs(curve(r, k) - p) for r, p in pairs))
+
+
+def rank_estimates(state, zone_id):
+    """순위 목록으로 추정한 값: ({이름: 퍼센트}, {묶음: (지금까지의 방법 오차, 새 방법 오차)})
+    로그를 읽은 사람은 힐러, 딜러와 탱커로 나누어 새 방법이 더 정확한 쪽만, 목록에만 있는 사람은 모두 준다."""
+    zone = str(zone_id)
     ranks = spec_ranks(state, zone_id)
+    real = {n: z[zone] for n, z in state["stars"].items()
+            if n in ranks and zone in z and z[zone][0] is not None and not wrong_metric(state, n, zone_id)}
+    if len(real) < MIN_SAMPLES:
+        return {}, {}
+    pairs = {n: (ranks[n][1], s[0]) for n, s in real.items()}
+    k = fit_curve(pairs.values())
     old = get_samples(state, zone_id)
-    real = {n: z[str(zone_id)] for n, z in state["stars"].items()
-            if n in ranks and str(zone_id) in z and z[str(zone_id)][0] is not None and not wrong_metric(state, n, zone_id)}
-    new = sorted((ranks[n][1], s[0]) for n, s in real.items())
-    healers = [(ranks[n][1], s) for n, s in real.items() if ranks[n][0] in HEALERS and s[2] > 0]
-    if len(healers) < MIN_HEALERS or len(new) < MIN_SAMPLES:
-        return {}, None, None
-
-    def error(samples, pairs):
-        errors = []
-        for x, pct in pairs:
-            rest = list(samples)
-            rest.remove((x, pct))
-            errors.append(abs(estimate(rest, x) - pct))
-        return sum(errors) / len(errors)
-
-    before = error(old, [(s[2], s[0]) for _, s in healers])
-    after = error(new, [(rank, s[0]) for rank, s in healers])
-    if after >= before:
-        return {}, before, after
-    return {n: estimate(new, rank) for n, (spec, rank) in ranks.items() if spec in HEALERS}, before, after
+    errors, better = {}, set()
+    for healer in (True, False):
+        group = [n for n, s in real.items() if (ranks[n][0] in HEALERS) == healer and s[2] > 0]
+        if len(group) < MIN_HEALERS:
+            continue
+        before = after = 0
+        for n in group:  # 각자를 빼고 나머지로 추정한다
+            pct, _, total = real[n]
+            rest = list(old)
+            rest.remove((total, pct))
+            before += abs(estimate(rest, total) - pct) / len(group)
+            after += abs(curve(pairs[n][0], fit_curve([p for m, p in pairs.items() if m != n])) - pct) / len(group)
+        errors["힐러" if healer else "딜러와 탱커"] = (before, after)
+        if after < before:
+            better.add(healer)
+    return {n: curve(rank, k) for n, (spec, rank) in ranks.items()
+            if (spec in HEALERS) in better or not state["chars"].get(n, {}).get(zone)}, errors
 
 
 def zone_scores(state):
@@ -292,18 +306,19 @@ def zone_scores(state):
     result = {}
     for zone_id, key in ZONES.items():
         samples = get_samples(state, zone_id) if zone_id in BOSS_COUNT else []
-        healers = healer_estimates(state, zone_id)[0] if zone_id in BOSS_COUNT else {}
-        for name, zones in state["chars"].items():
+        ranked = rank_estimates(state, zone_id)[0] if zone_id in BOSS_COUNT else {}
+        for name in list(state["chars"]) + [n for n in ranked if n not in state["chars"]]:
+            zones = state["chars"].get(name, {})
             scores = zones.get(str(zone_id))
             star = state["stars"].get(name, {}).get(str(zone_id))
             if star and star[0] is not None and not wrong_metric(state, name, zone_id):
                 result.setdefault(name, {})[key] = star[0]
+            elif name in ranked:
+                result.setdefault(name, {})[key + "Est"] = ranked[name]
             elif not scores:
                 continue
             elif zone_id not in BOSS_COUNT:
                 result.setdefault(name, {})[key] = max(scores.values())
-            elif name in healers:
-                result.setdefault(name, {})[key + "Est"] = healers[name]
             elif len(samples) >= MIN_SAMPLES:
                 result.setdefault(name, {})[key + "Est"] = estimate(samples, zone_total(zones, zone_id))
     return result
@@ -428,7 +443,16 @@ def pick_lookups(state):
                     continue
                 zone_picks.append((order, zlib.crc32(name.encode()), name, zone_id))
         picks += [(order, i, name, zone_id) for i, (order, _, name, zone_id) in enumerate(sorted(zone_picks))]
-    return [(name, zone_id, "dps") for _, _, name, zone_id in sorted(picks)[:count]]
+    chosen = [(name, zone_id, "dps") for _, _, name, zone_id in sorted(picks)[:count]]
+    # 목록에만 있는 사람(하위권이 많다)의 실제 값도 레이드마다 하나씩 받아 추정 곡선을 맞춘다
+    for zone_id in BOSS_COUNT:
+        spots = [i for i, pick in enumerate(chosen) if pick[1] == zone_id]
+        others = [(zlib.crc32(name.encode()), name) for name in spec_ranks(state, zone_id)
+                  if not state["chars"].get(name, {}).get(str(zone_id))
+                  and today - state["stars"].get(name, {}).get(str(zone_id), [0, 0])[1] >= LOOKUP_DAYS]
+        if len(spots) > 1 and others:
+            chosen[spots[-1]] = (min(others)[1], zone_id, "dps")
+    return chosen
 
 
 def best_star(ranking):
@@ -442,7 +466,7 @@ def best_star(ranking):
 
 def main_metric(state, name, zone_id):
     """이 레이드에서 가장 많은 보스를 잡은 특성이 힐러면 hps"""
-    bosses = state["chars"].get(name, {}).get(str(zone_id), {})
+    bosses = {b for zones in state["chars"].values() for b in zones.get(str(zone_id), {})}
     specs = [(sum(b in bosses for b in runs), spec) for spec, runs in state["runs"].get(name, {}).items()]
     return "hps" if specs and max(specs)[1] in HEALERS else "dps"
 
@@ -477,7 +501,7 @@ def read_stars(client, state, counts):
                 continue
             if star:
                 keep_points(state, name, zone_id, chars["c%d" % i])
-            total = round(zone_total(state["chars"][name], zone_id), 2)
+            total = round(zone_total(state["chars"].get(name, {}), zone_id), 2)
             state["stars"].setdefault(name, {})[str(zone_id)] = [None if pct is None else round(pct, 2), today, total]
             counts["stars"] += 1
 
@@ -552,7 +576,7 @@ def read_lists(client, state, counts):
 
 def main():
     state = load_state()
-    before = len(state["chars"])
+    before = len(zone_scores(state)) if can_estimate(state) else len(state["chars"])
     counts = {"reports": 0, "failed": 0, "stars": 0, "pages": 0}
     error = stars_db = None
     client = Client()
@@ -589,10 +613,10 @@ def main():
         if len(samples) >= MIN_SAMPLES:
             print("::notice title=ALLSTAR::%s 이번 실행 %d건, 실제 값 %d명, 추정 오차(중간값) %.1f" % (
                 ZONES[zone_id], counts["stars"], len(samples), estimate_error(samples)))
-        people, old, new = healer_estimates(state, zone_id)
-        if new is not None:
-            print("::notice title=HEALERS::%s 힐러 추정 오차(평균) %.1f -> %.1f, 새 방법 적용 %d명" % (
-                ZONES[zone_id], old, new, len(people)))
+        people, errors = rank_estimates(state, zone_id)
+        if people:
+            print("::notice title=RANKS::%s 순위 목록으로 추정 %d명, 오차(평균) %s" % (ZONES[zone_id], len(people), ", ".join(
+                "%s %.1f -> %.1f" % (group, *e) for group, e in errors.items())))
     if error:
         print("::error title=WCL::" + error)
         sys.exit(1)
