@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main   # 앞 실행을 기다린 뒤에도 그 결과가 담긴 최신 자료로 시작한다
 
       - name: Set up Python
         uses: actions/setup-python@v5
