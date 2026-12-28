@@ -34,6 +34,7 @@ FIRST_LOOKUPS = 30      # 추정에 쓸 값이 모자랄 때
 LOOKUP_BATCH = 10
 LOOKUP_COST = 5         # 올스타 값 하나에 드는 DB 포인트
 LOOKUP_DAYS = 7         # 이보다 오래된 올스타 값은 다시 받는다
+CLASSES = {2: "Druid", 3: "Hunter", 4: "Mage", 6: "Paladin", 7: "Priest", 8: "Rogue", 9: "Shaman", 10: "Warlock", 11: "Warrior"}
 HEALER_SPECS = {"Holy", "Discipline", "Restoration"}
 NEIGHBORS = 9           # 추정할 때 참고하는 사람 수
 MIN_SAMPLES = 12        # 실제 값이 이보다 적으면 추정하지 않는다
@@ -197,6 +198,25 @@ def wrong_metric(state, name, zone_id, ranks=()):
     return bool(p) and p.get("spec") not in HEALER_SPECS and mostly_healer([b[3] for b in p["bosses"].values()])
 
 
+def lagging(state, name, zone_id):
+    """새 기록을 세운 직후라 사이트의 총점이 아직 예전 기록으로 계산된 사람. 보스별 기록으로 계산한 총점보다 5% 넘게 낮다."""
+    p = state["points"].get(name, {}).get(str(zone_id))
+    if not p:
+        return False
+    site = ours = 0
+    for boss, (amount, pct, points, spec) in p["bosses"].items():
+        top = state["tops"].get("%s|%s-%s" % (boss, CLASSES.get(p["class"]), spec), [0])[0]
+        if spec == p["spec"] and top and amount and pct is not None:
+            site += points
+            ours += max(100 * amount / top, pct) + 20 * amount / top
+    return ours > site * 1.05
+
+
+def unusable(state, name, zone_id, ranks=()):
+    """받아 둔 올스타 값을 실제 값으로 쓸 수 없는 사람. 추정한 값을 보여주고 다음 날 다시 묻는다."""
+    return wrong_metric(state, name, zone_id, ranks) or lagging(state, name, zone_id)
+
+
 def mostly_healer(specs):
     return sum(s in HEALER_SPECS for s in specs) * 2 > len(specs)
 
@@ -204,7 +224,7 @@ def mostly_healer(specs):
 def get_samples(state, zone_id):
     """실제 올스타 값을 받은 사람들: [(받을 때의 평균, 올스타 퍼센트)]"""
     return sorted((s[2], s[0]) for n, s in ((n, z.get(str(zone_id))) for n, z in state["stars"].items())
-                  if s and s[0] is not None and s[2] > 0 and not wrong_metric(state, n, zone_id))
+                  if s and s[0] is not None and s[2] > 0 and not unusable(state, n, zone_id))
 
 
 def can_estimate(state):
@@ -319,7 +339,7 @@ def rank_estimates(state, zone_id, ranks):
     로그를 읽은 사람은 힐러, 딜러와 탱커로 나누어 새 방법이 더 정확한 쪽만, 목록에만 있는 사람은 모두 준다."""
     zone = str(zone_id)
     real = {n: z[zone] for n, z in state["stars"].items()
-            if n in ranks and zone in z and z[zone][0] is not None and not wrong_metric(state, n, zone_id, ranks)}
+            if n in ranks and zone in z and z[zone][0] is not None and not unusable(state, n, zone_id, ranks)}
     if len(real) < MIN_SAMPLES:
         return {}, {}
     pairs = {n: (ranks[n][1], s[0]) for n, s in real.items()}
@@ -357,7 +377,7 @@ def zone_scores(state):
             zones = state["chars"].get(name, {})
             scores = zones.get(str(zone_id))
             star = state["stars"].get(name, {}).get(str(zone_id))
-            if star and star[0] is not None and not wrong_metric(state, name, zone_id, ranks):
+            if star and star[0] is not None and not unusable(state, name, zone_id, ranks):
                 result.setdefault(name, {})[key] = star[0]
             elif name in single:
                 value, real = single[name]
@@ -485,7 +505,7 @@ def pick_lookups(state):
                     order = 1
                 elif today > star[1] and zone_total(zones, zone_id) > star[2] + 0.01:
                     order = 0  # 같은 날 여러 번 묻지는 않는다
-                elif today > star[1] and wrong_metric(state, name, zone_id, ranks[zone_id]):
+                elif today > star[1] and unusable(state, name, zone_id, ranks[zone_id]):
                     order = 0
                 elif today - star[1] >= LOOKUP_DAYS:
                     order = star[1]
