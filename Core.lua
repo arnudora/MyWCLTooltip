@@ -1,5 +1,8 @@
 local _, ns = ...
 
+-- 전투/인스턴스 중에는 클라이언트가 값을 숨길(secret) 수 있고, 숨겨진 값을 비교하면 오류가 난다
+local isSecret = issecretvalue or function() return false end
+
 local function GetParseColor(pct)
     if pct >= 100 then
         return 0.898, 0.800, 0.502 -- #e5cc80 (100 골드)
@@ -29,7 +32,7 @@ local SPECS = {
     SHAMAN  = { "정술", "고술", "복술" },
     MAGE    = { "비법", "화법", "냉법" },
     WARLOCK = { "고흑", "악흑", "파흑" },
-    DRUID   = { "조드", "야드", "회드" },
+    DRUID   = { "조드", "드루이드", "회드" }, -- 야성은 탱과 딜을 구분했을 때만 탱야드, 딜야드
 }
 
 -- Gearscore_Forever는 내 캐릭터를 기록하지 않는다. 대신 길드나 파티에 내 점수를 공유할 때
@@ -38,19 +41,82 @@ local me
 local listener = CreateFrame("Frame")
 listener:RegisterEvent("CHAT_MSG_ADDON")
 listener:SetScript("OnEvent", function(_, _, prefix, text)
-    if issecretvalue and (issecretvalue(prefix) or issecretvalue(text)) or prefix ~= "GearscoreFEV" then return end
+    if isSecret(prefix) or isSecret(text) or prefix ~= "GearscoreFEV" then return end
     local guid, score, class, tree = text:match("^G:(Player%-[^:]+):(%d+):%d+:(%u+):(%d+):")
     if guid and guid == UnitGUID("player") then
         me = { guid = guid, s = tonumber(score), c = class, tr = tonumber(tree) }
     end
 end)
 
+---------------------------------------------------------------------------
+-- 야성 드루이드의 탱/딜 구분. 한쪽 특성만 찍었을 때만 정하고, 섞였거나 둘 다 없으면 정하지 않는다.
+-- 로그에 남은 실제 야드 136명의 특성으로 확인한 기준이다(2026-12-28).
+---------------------------------------------------------------------------
+local BEAR_NODES = { 104954, 104942, 104956 } -- 자연의 반응력, 두꺼운 가죽, 원시 이빨
+local CAT_NODES = { 113563, 104951 }          -- 힘의 전환, 포식자의 절제
+local READ_DELAYS = { 0, 0.3, 1 }             -- 특성은 INSPECT_READY보다 조금 늦게 채워질 수 있다
+
+local function HasAny(configID, nodeIDs)
+    for _, nodeID in ipairs(nodeIDs or {}) do
+        local info = C_Traits.GetNodeInfo(configID, nodeID)
+        local rank = not isSecret(info) and info and info.currentRank
+        if not isSecret(rank) and rank and rank > 0 then return true end
+    end
+    return false
+end
+
+-- 특성이 채워졌는지: 찍은 특성이 하나라도 있으면 참
+local function IsLoaded(configID)
+    local config = C_Traits.GetConfigInfo(configID)
+    if isSecret(config) or not config or isSecret(config.treeIDs) then return false end
+    for _, treeID in ipairs(config.treeIDs or {}) do
+        if HasAny(configID, C_Traits.GetTreeNodes(treeID)) then return true end
+    end
+    return false
+end
+
+local function ReadFeral(configID)
+    local bear, cat = HasAny(configID, BEAR_NODES), HasAny(configID, CAT_NODES)
+    if bear ~= cat then return bear and "탱야드" or "딜야드" end
+end
+
+-- 누군가(게임, Gearscore_Forever 등) 살펴보기를 하면 그 결과를 읽어 저장한다. 직접 살펴보지는 않는다.
+local inspectCount = 0
+local inspector = CreateFrame("Frame")
+inspector:RegisterEvent("INSPECT_READY")
+inspector:SetScript("OnEvent", function(_, _, guid)
+    inspectCount = inspectCount + 1
+    if isSecret(guid) or not guid then return end
+    local _, class = GetPlayerInfoByGUID(guid)
+    if isSecret(class) or class ~= "DRUID" then return end
+    local count = inspectCount
+    for _, delay in ipairs(READ_DELAYS) do
+        C_Timer.After(delay, function()
+            -- 그사이 다른 유저를 살펴봤다면 그 유저의 특성이 읽히므로 그만둔다
+            local configID = Constants.TraitConsts.INSPECT_TRAIT_CONFIG_ID
+            if count ~= inspectCount or not IsLoaded(configID) then return end
+            WCLTooltipDB.feral = WCLTooltipDB.feral or {}
+            WCLTooltipDB.feral[guid] = ReadFeral(configID)
+        end)
+    end
+end)
+
+local function GetFeralSpec(guid)
+    if guid == UnitGUID("player") then
+        local configID = C_ClassTalents.GetActiveConfigID()
+        return configID and ReadFeral(configID)
+    end
+    return WCLTooltipDB and WCLTooltipDB.feral and WCLTooltipDB.feral[guid]
+end
+
 -- Gearscore_Forever가 기록한(살펴봤거나 공유받은) 유저의 점수, 특성, 직업("PRIEST"). 모르면 nil
 function ns.GetGearAndSpec(guid)
     local saved = GearscoreForeverDB
     local player = me and me.guid == guid and me or saved and saved.players and saved.players[guid]
     if not player then return nil end
-    return player.s, SPECS[player.c] and SPECS[player.c][player.tr], player.c -- tr: 점수를 가장 많이 준 트리
+    local spec = SPECS[player.c] and SPECS[player.c][player.tr] -- tr: 점수를 가장 많이 준 트리
+    if player.c == "DRUID" and player.tr == 2 then spec = GetFeralSpec(guid) or spec end
+    return player.s, spec, player.c
 end
 
 local function Paint(text, r, g, b)
@@ -100,9 +166,6 @@ local ZONES_ORDER = {
     { key = "onyxia", label = "오닉시아" },
 }
 local COLUMN_GAP = 14 -- 레이드 사이의 간격
-
--- 전투/인스턴스 중에는 클라이언트가 값을 숨길(secret) 수 있고, 숨겨진 값을 비교하면 오류가 난다
-local isSecret = issecretvalue or function() return false end
 
 -- 포에버의 UnitName은 "사제", "뉨"처럼 이름과 성씨를 따로 반환한다.
 -- 이름만 같은 사람이 많으므로 반드시 전체 이름으로만 찾는다.
