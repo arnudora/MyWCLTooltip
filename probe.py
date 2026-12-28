@@ -1,8 +1,8 @@
 # Temporary: talent nodes of real feral druids, one digit per node
-import json, os
+import base64, json, os, zlib
 from concurrent.futures import ThreadPoolExecutor
 import update_wcl as u
-c = u.Client(); u.POINT_RESERVE = 250; u.DB_RESERVE = 1
+c = u.Client(); u.POINT_RESERVE = 12; u.DB_RESERVE = 1
 def note(t, m): print("::notice title=%s::%s" % (t, m.replace("\n", " ")))
 c.query("{ %s }" % u.RATE); start = c.rate
 codes = os.environ["CODES"].split(); errors = []
@@ -29,14 +29,13 @@ with ThreadPoolExecutor(3) as pool:
             for e in r["events"]["data"]:
                 n = names.get(e.get("sourceID")); s = spec.get(n, {})
                 if not n or not ("Feral" in s or "Guardian" in s): continue
-                t = tuple(sorted((x["nodeID"], x["rank"]) for x in e.get("talentTree") or []))
-                p = people.setdefault((n, t), [0, 0, 0])
-                if p[2] != id(r): p[0] += s.get("Guardian", 0); p[1] += s.get("Feral", 0); p[2] = id(r)
-nodes = sorted({n for _, t in people for n, _ in t})
-note("head", "%s | start %s end %s | people %d | errors %d %s" % (" ".join(map(str, nodes)), start["pointsSpentThisHour"], c.rate, len(people), len(errors), errors[:2]))
-lines = []
-for (n, t), p in people.items():
-    t = dict(t); lines.append("%s,%d,%d,%s" % (n, p[0], p[1], "".join(str(t.get(x, 0)) for x in nodes)))
-text = ";".join(lines)
-for i in range(0, min(len(text), 9 * 1300), 1300): note("part%02d" % (i // 1300), "[" + text[i:i + 1300] + "]")
-print(len(text))
+                gear = [g.get("id", 0) for g in e.get("gear") or []]
+                key = (n, id(r), tuple(gear))
+                people.setdefault(key, {"n": n, "s": s, "g": gear, "e": [[g.get("permanentEnchant", 0), g.get("itemLevel", 0)] for g in e.get("gear") or []],
+                    "t": {x["nodeID"]: x["rank"] for x in e.get("talentTree") or [] if x["nodeID"] in (104939, 104940, 104942, 104945, 104949, 104951, 104954, 104956, 113563)},
+                    "st": [e.get(k) for k in ("strength", "agility", "stamina", "intellect", "armor", "dodge", "critMelee")],
+                    "a": [x.get("ability") for x in e.get("auras") or [] if x.get("ability") in (768, 5487, 9634, 783, 24858)], "k": 0})["k"] += 1
+raw = json.dumps(list(people.values()), ensure_ascii=False, separators=(",", ":"))
+z = base64.b64encode(zlib.compress(raw.encode(), 9)).decode()
+note("head", "people %d raw %d z %d errors %d %s rate %s" % (len(people), len(raw), len(z), len(errors), errors[:2], c.rate))
+for i in range(0, min(len(z), 9 * 3900), 3900): note("part%02d" % (i // 3900), z[i:i + 3900])
