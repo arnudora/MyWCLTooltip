@@ -26,7 +26,7 @@ ZONES = {3002: "hyjal", 3003: "barrow", 3001: "onyxia"}
 # 레이드별 포인트 배분 비율
 ZONE_WEIGHT = {3002: 0.5, 3003: 0.3, 3001: 0.2}
 BOSS_COUNT = {3002: 13, 3003: 9}  # 올스타 값을 따로 받는 레이드와 보스 수
-LISTS_DB = 205          # 한 번 실행할 때 특성별 순위 목록에 쓰는 DB 포인트 (100명에 1포인트)
+LISTS_DB = 215          # 한 번 실행할 때 특성별 순위 목록에 쓰는 DB 포인트 (100명에 1포인트)
 TOP_DAYS = 7            # 전 세계 1위 기록을 다시 받는 간격
 HEALERS = {"Priest-Holy", "Priest-Discipline", "Druid-Restoration", "Shaman-Restoration", "Paladin-Holy"}
 LOOKUPS_PER_RUN = 4    # 한 번 실행할 때 받는 올스타 값의 수
@@ -37,6 +37,7 @@ LOOKUP_DAYS = 7         # 이보다 오래된 올스타 값은 다시 받는다
 HEALER_SPECS = {"Holy", "Discipline", "Restoration"}
 NEIGHBORS = 9           # 추정할 때 참고하는 사람 수
 MIN_SAMPLES = 12        # 실제 값이 이보다 적으면 추정하지 않는다
+MIN_PAIRS = 200         # 퍼센트를 아는 기록이 이보다 적으면 목록으로 추정하지 않는다
 MIN_HEALERS = 8         # 힐러의 실제 값이 이보다 적으면 두 추정 방법을 비교하지 않는다
 MAX_PAGE = 20           # API가 허용하는 최대 랭킹 페이지
 QUEUE_ENOUGH = 500      # 읽을 로그가 이만큼 쌓여 있으면 새 로그를 찾지 않는다
@@ -222,12 +223,17 @@ def estimate_error(samples):
     return errors[len(errors) // 2]
 
 
-def spec_ranks(state, zone_id):
-    """올스타 포인트를 직접 계산한 {이름: (주 특성, 그 특성의 KR 유저 중 석차 퍼센트)}. 목록이 덜 모였으면 빈 값.
-    보스 하나의 포인트 = max(100 * N, 퍼센트) + 20 * N, N = 기록 / 전 세계 1위 기록"""
+def place(values, x):
+    """정렬된 기록들 가운데 x보다 낮은 기록의 비율(퍼센트)"""
+    return 100 * bisect.bisect_left(values, x) / len(values)
+
+
+def zone_records(state, zone_id):
+    """이 레이드의 최고 기록 [(이름, 특성, 보스, [기록, 퍼센트])]과, 기록을 전 세계 퍼센트로 바꾸는 함수.
+    순위 목록이 덜 모였거나 퍼센트를 아는 기록이 모자라면 ([], None)"""
     bosses = {b for zones in state["chars"].values() for b in zones.get(str(zone_id), {})}
     if not bosses or any(state["lists"].get(b + "|" + spec, [0])[0] == 0 for b in bosses for spec in HEALERS):
-        return {}
+        return [], None
     records = [(name, spec, b, runs[b]) for name, specs in state["runs"].items() for spec, runs in specs.items()
                for b in runs if b in bosses]
     amounts = {}
@@ -236,25 +242,35 @@ def spec_ranks(state, zone_id):
     for values in amounts.values():
         values.sort()
 
-    def place(values, x):
-        return 100 * bisect.bisect_left(values, x) / len(values)
-
-    # KR 석차 퍼센트를 전 세계 퍼센트로 바꾸는 표. 퍼센트를 아는 딜러와 탱커의 기록으로 만든다.
-    table = [[] for _ in range(50)]
+    # KR 석차 퍼센트를 전 세계 퍼센트로 바꾸는 선. 퍼센트를 아는 딜러와 탱커의 기록을 석차 2퍼센트씩 묶은 중간값을 잇는다.
+    bins = {}
     for _, spec, b, (amount, pct) in records:
         if pct is not None and spec not in HEALERS and len(amounts[b, spec]) >= 30:
-            table[int(place(amounts[b, spec], amount) // 2)].append(pct)
-    if not all(table):
-        return {}
-    table = [sorted(row)[len(row) // 2] for row in table]
+            bins.setdefault(int(place(amounts[b, spec], amount) // 2), []).append(pct)
+    if sum(map(len, bins.values())) < MIN_PAIRS:
+        return [], None
+    line = [(0, 0)] + [(2 * i + 1, sorted(row)[len(row) // 2]) for i, row in sorted(bins.items())] + [(100, 100)]
 
+    def percent(b, spec, amount):
+        x = place(amounts[b, spec], amount)
+        right = max(1, bisect.bisect_left(line, (x, -1)))
+        (x1, y1), (x2, y2) = line[right - 1], line[right]
+        return y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+
+    return records, percent
+
+
+def spec_ranks(state, zone_id):
+    """올스타 포인트를 직접 계산한 {이름: (주 특성, 그 특성의 KR 유저 중 석차 퍼센트)}. 목록이 덜 모였으면 빈 값.
+    보스 하나의 포인트 = max(100 * N, 퍼센트) + 20 * N, N = 기록 / 전 세계 1위 기록"""
+    records, percent = zone_records(state, zone_id)
     points = {}
     for name, spec, b, (amount, _) in records:
         top = state["tops"].get(b + "|" + spec, [0])[0]
         if top:
             n = amount / top
             mine = points.setdefault(spec, {})
-            mine[name] = mine.get(name, 0) + max(100 * n, table[int(place(amounts[b, spec], amount) // 2)]) + 20 * n
+            mine[name] = mine.get(name, 0) + max(100 * n, percent(b, spec, amount)) + 20 * n
     best = {}
     for spec, people in points.items():
         for name, p in people.items():
@@ -262,6 +278,31 @@ def spec_ranks(state, zone_id):
                 best[name] = (p, spec)
     totals = {spec: sorted(people.values()) for spec, people in points.items()}
     return {name: (spec, place(totals[spec], p)) for name, (p, spec) in best.items()}
+
+
+def single_boss_scores(state, zone_id):
+    """보스가 하나인 레이드의 {이름: (퍼센트, 실제 값인지)}. 포인트가 가장 높은 특성의 값이다.
+    로그가 주는 힐러의 퍼센트는 딜 기준이라 쓰지 않고, 로그보다 좋은 기록이 목록에 있으면 그 기록으로 추정한다."""
+    records, percent = zone_records(state, zone_id)
+    best, healed = {}, set()
+    for name, spec, b, (amount, pct) in records:
+        top = state["tops"].get(b + "|" + spec, [0])[0]
+        if not top:
+            continue
+        real = pct is not None and spec not in HEALERS
+        value = pct if real else percent(b, spec, amount)
+        points = max(100 * amount / top, value) + 20 * amount / top
+        if spec in HEALERS:
+            healed.add(name)
+        if points > best.get(name, (0,))[0]:
+            best[name] = (points, value, real)
+    result = {}
+    for name, (_, value, real) in best.items():
+        scores = state["chars"].get(name, {}).get(str(zone_id))
+        if scores and name not in healed:  # 예전 기록의 실제 값보다 낮을 수는 없다
+            value = max(value, *scores.values())
+        result[name] = (value, real)
+    return result
 
 
 def curve(rank, k):
@@ -311,12 +352,16 @@ def zone_scores(state):
         samples = get_samples(state, zone_id) if zone_id in BOSS_COUNT else []
         ranks = spec_ranks(state, zone_id) if zone_id in BOSS_COUNT else {}
         ranked = rank_estimates(state, zone_id, ranks)[0]
-        for name in list(state["chars"]) + [n for n in ranked if n not in state["chars"]]:
+        single = {} if zone_id in BOSS_COUNT else single_boss_scores(state, zone_id)
+        for name in list(state["chars"]) + [n for n in ranked or single if n not in state["chars"]]:
             zones = state["chars"].get(name, {})
             scores = zones.get(str(zone_id))
             star = state["stars"].get(name, {}).get(str(zone_id))
             if star and star[0] is not None and not wrong_metric(state, name, zone_id, ranks):
                 result.setdefault(name, {})[key] = star[0]
+            elif name in single:
+                value, real = single[name]
+                result.setdefault(name, {})[key if real else key + "Est"] = value
             elif name in ranked:
                 result.setdefault(name, {})[key + "Est"] = ranked[name]
             elif not scores:
@@ -616,6 +661,10 @@ def main():
     if stars_db is not None and counts["reports"]:
         print("::notice title=REPORT COST::로그 하나에 DB %.2f" % (
             (client.rate["databasePointsSpentThisHour"] - stars_db) / counts["reports"]))
+    for zone_id in ZONES:
+        records, percent = zone_records(state, zone_id)
+        print("::notice title=PAIRS::%s 목록의 기록 %d건, 퍼센트를 아는 기록 %d건, 추정 %s" % (
+            ZONES[zone_id], len(records), sum(r[3][1] is not None for r in records), "가능" if percent else "불가"))
     for zone_id in BOSS_COUNT:
         samples = get_samples(state, zone_id)
         if len(samples) >= MIN_SAMPLES:
