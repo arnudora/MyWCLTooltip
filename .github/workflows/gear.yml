@@ -1,0 +1,50 @@
+name: Update gear scores
+
+# 와우로그 수집이 끝날 때마다 이어서 전투정보실 장비를 일부씩 본다. 여기서 실패해도 와우로그 수집에는 영향이 없다.
+on:
+  workflow_run:
+    workflows: [Update WCL Data]
+    types: [completed]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - update_gear.py
+      - .github/workflows/gear.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-gear
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install requests
+
+      - name: Collect gear
+        env:
+          BNET_CLIENT_ID: ${{ secrets.BNET_CLIENT_ID }}
+          BNET_CLIENT_SECRET: ${{ secrets.BNET_CLIENT_SECRET }}
+        run: python update_gear.py
+
+      - name: Commit and push data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "actions@github.local"
+          git add -A -- Gear.lua gear_state.json item_levels.json
+          git diff --cached --quiet && exit 0
+          git commit -qm "Auto-update gear scores"
+          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          exit 1
