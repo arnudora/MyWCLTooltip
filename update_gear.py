@@ -27,6 +27,7 @@ LEVELS_HOURS = 24 * 7   # 모르는 아이템이 없어도 표를 새로 받는 
 MAX_NAMES = int(os.environ.get("MAX_NAMES", "4500"))  # 한 사람에 두 번 요청. API 한도는 시간당 36,000번
 MAX_SECONDS = 420
 THREADS = 20
+MIN_SCORE = 100         # 장비를 벗고 나간 사람은 모르는 것으로 둔다
 
 CLASSES = ["WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID"]  # Core.lua와 같은 순서
 TREES = {
@@ -232,7 +233,7 @@ def main():
         sys.exit("아무도 받지 못해 저장하지 않음")
 
     state = {n: v for n, v in state.items() if n in names}
-    known = {n: v[1] for n, v in state.items() if v[1]}
+    known = {n: v[1] for n, v in state.items() if v[1] >= MIN_SCORE * 100}
     write(LEVELS_FILE, dump_lines(saved["levels"]).join(('{"hour":%d,"levels":' % saved["hour"], "}\n")))
     write(STATE_FILE, dump_lines(state))
     write(GEAR_FILE, "WCLTooltipGear = {\n" + "".join('["%s"]=%d,\n' % kv for kv in sorted(known.items())) + "}\n")

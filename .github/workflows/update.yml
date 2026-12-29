@@ -51,3 +51,17 @@ jobs:
           git commit -m "Auto-update WCL Data"
           git pull --rebase
           git push
+
+  gear:                   # 수집이 끝나면 기어스코어 수집(gear.yml)을 부른다. 실패해도 위의 수집과는 상관없다
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run gear.yml --ref main
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

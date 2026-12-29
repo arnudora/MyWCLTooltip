@@ -212,11 +212,27 @@ local function GetFeralSpec(guid)
     return WCLTooltipDB and WCLTooltipDB.feral and WCLTooltipDB.feral[guid]
 end
 
--- Gearscore_Forever가 기록한(살펴봤거나 공유받은) 유저의 점수, 특성, 직업("PRIEST"). 모르면 nil
-function ns.GetGearAndSpec(guid)
+-- Gear.lua: 전투정보실의 장비로 미리 계산해 둔 값. 점수 * 100 + 직업(1~9) * 10 + 특성 트리(1~3)
+local GEAR_CLASSES = { "WARRIOR", "PALADIN", "HUNTER", "ROGUE", "PRIEST", "SHAMAN", "MAGE", "WARLOCK", "DRUID" }
+
+local function GetArmoryGear(guid, name)
+    local value = name and WCLTooltipGear and WCLTooltipGear[name]
+    if not value then return nil end
+    local class, tree = GEAR_CLASSES[math.floor(value / 10) % 10], value % 10
+    -- 이름이 같은 다른 직업이면(지우고 새로 만든 캐릭터 등) 쓰지 않는다
+    local _, current = GetPlayerInfoByGUID(guid)
+    if not class or not isSecret(current) and current and current ~= class then return nil end
+    local spec = SPECS[class][tree]
+    if class == "DRUID" and tree == 2 then spec = GetFeralSpec(guid) or spec end
+    return math.floor(value / 100), spec, class
+end
+
+-- 유저의 점수, 특성, 직업("PRIEST"). Gearscore_Forever가 기록한(살펴봤거나 공유받은) 것이 먼저고,
+-- 없으면 전체 이름으로 전투정보실 값을 찾는다. 둘 다 없으면 nil
+function ns.GetGearAndSpec(guid, name)
     local saved = GearscoreForeverDB
     local player = me and me.guid == guid and me or saved and saved.players and saved.players[guid]
-    if not player then return nil end
+    if not player then return GetArmoryGear(guid, name) end
     local spec = SPECS[player.c] and SPECS[player.c][player.tr] -- tr: 점수를 가장 많이 준 트리
     if player.c == "DRUID" and player.tr == 2 then spec = GetFeralSpec(guid) or spec end
     return player.s, spec, player.c
@@ -443,7 +459,7 @@ end
 
 -- "기루 사제 (774암사)", 이름과 특성은 직업 색. 점수를 모르면 ---, 특성을 모르면 직업. 바뀐 것이 없으면 false
 local function WriteName()
-    local score, spec = ns.GetGearAndSpec(merged.guid)
+    local score, spec = ns.GetGearAndSpec(merged.guid, merged.fullName)
     local class = merged.class.leftText
     local color = RAID_CLASS_COLORS[CLASS_NAMES[class]]
     -- 게임은 이 줄을 관계에 따라 초록, 파랑 등으로 칠하므로 색을 모두 직접 정한다
@@ -483,6 +499,8 @@ TooltipDataProcessor.AddTooltipPostCall(Enum.TooltipDataType.Unit, function(tool
     if tooltip ~= GameTooltip then return end
     if merged then
         if merged.class then -- 유저
+            local _, unit = tooltip:GetUnit()
+            merged.fullName = not isSecret(unit) and unit and GetFullName(unit) or nil
             WriteName()
             WriteGuild(tooltip)
         end

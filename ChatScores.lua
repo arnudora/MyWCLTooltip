@@ -8,7 +8,7 @@ local function AddGear(_, decoratedName, _, name, _, _, _, _, _, _, _, _, _, gui
     if isSecret(name) or isSecret(guid) or type(guid) ~= "string" or guid:sub(1, 7) ~= "Player-" then
         return decoratedName
     end
-    local score, spec, class = ns.GetGearAndSpec(guid)
+    local score, spec, class = ns.GetGearAndSpec(guid, type(name) == "string" and name:match("^[^%-]+") or nil) -- 서버 이름은 뗀다
     local className, classToken = GetPlayerInfoByGUID(guid)
     if not isSecret(classToken) and not isSecret(className) then
         spec, class = spec or className, class or classToken

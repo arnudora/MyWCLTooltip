@@ -1,10 +1,7 @@
 name: Update gear scores
 
-# 와우로그 수집이 끝날 때마다 이어서 전투정보실 장비를 일부씩 본다. 여기서 실패해도 와우로그 수집에는 영향이 없다.
+# 와우로그 수집(update.yml)이 끝날 때마다 불러서 전투정보실 장비를 일부씩 본다. 여기서 실패해도 와우로그 수집에는 영향이 없다.
 on:
-  workflow_run:
-    workflows: [Update WCL Data]
-    types: [completed]
   workflow_dispatch:
   push:
     branches: [main]
