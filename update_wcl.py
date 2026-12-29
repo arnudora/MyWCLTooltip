@@ -50,12 +50,17 @@ MAX_SECONDS = 20 * 60
 MAX_WAIT = 30 * 60      # 한도 초기화가 이 시간 안이면 기다렸다가 수집 (update.yml의 40분 제한보다 짧게)
 STATE_FILE = "state.json"
 DATA_FILE = "Data.lua"
+NOTICE_FILE = "notice.txt"  # 첫 줄은 마지막으로 잘 수집한 시각, 다음 줄부터 사람이 알아야 할 일. wow실행.bat이 읽는다.
+REPO_LIMIT_MB = 800     # 저장소가 이보다 커지면 알린다 (GitHub 권장은 1GB 아래)
+ERROR_LIMIT = 6         # 추정 오차(평균)가 이보다 커지면 알린다
+OLD_LIST_DAYS = 3       # 순위 목록이 이보다 오래되면 알린다
 
 TOKEN_URL = "https://www.warcraftlogs.com/oauth/token"
 API_URL = "https://forever.warcraftlogs.com/api/v2/client"
 RATE = ("rateLimitData { limitPerHour pointsSpentThisHour "
         "databaseLimitPerHour databasePointsSpentThisHour pointsResetIn }")
 
+ZONES_QUERY = "{ %s worldData { zones { id name encounters { id } } } }" % RATE
 ZONE_QUERY = "query($z:Int){ %s worldData { zone(id:$z) { encounters { id } } } }" % RATE
 RANK_QUERY = ("query($e:Int,$p:Int,$m:CharacterRankingMetricType,$r:String){ %s worldData { encounter(id:$e) "
               "{ characterRankings(page:$p, metric:$m, serverRegion:$r) } } }" % RATE)
@@ -155,7 +160,7 @@ class Client:
 
 
 def load_state():
-    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "lists": {}, "tops": {}}
+    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "lists": {}, "tops": {}, "watch": {}}
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
             state.update(json.load(f))
@@ -173,7 +178,7 @@ def save_state(state):
     def dump(x):
         return json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = ['{\n"cursor":%d' % state["cursor"]]
-    for section in ("chars", "done", "lists", "points", "queue", "runs", "stars", "tops"):
+    for section in ("chars", "done", "lists", "points", "queue", "runs", "stars", "tops", "watch"):
         rows = ",\n".join("%s:%s" % (dump(k), dump(v)) for k, v in sorted(state[section].items()))
         out.append(',\n"%s":{\n%s\n}' % (section, rows))
     out.append("\n}\n")
@@ -647,6 +652,66 @@ def read_lists(client, state, counts):
             state["lists"][key] = [state["lists"].get(key, [0])[0], page] if more else [today, 1]
 
 
+def watch_zones(client, state):
+    """하루에 한 번 WCL의 레이드 목록을 본다. watch에는 이미 아는 레이드의 보스 수를 적어 두고, 달라진 것은 new에 남긴다.
+    처리한 뒤에는 watch를 비우면 그때의 목록이 새 기준이 된다."""
+    today = int(time.time() // 86400)
+    watch = state["watch"]
+    if watch.get("day") == today:
+        return
+    try:
+        zones = client.query(ZONES_QUERY)["worldData"]["zones"]
+        found = {str(z["id"]): [z["name"], len(z.get("encounters") or [])] for z in zones}
+    except (ApiError, KeyError, TypeError) as e:
+        print("레이드 목록 확인 실패: %s" % e)
+        return
+    if not found:
+        return
+    known = watch.setdefault("zones", found)
+    watch["new"] = sorted(name for z, (name, bosses) in found.items() if bosses > known.get(z, ["", 0])[1])
+    watch["day"] = today
+
+
+def repo_size_mb():
+    repo = os.environ.get("GITHUB_REPOSITORY")
+    if not repo:
+        return 0
+    try:  # WCL 토큰이 담긴 client.http를 쓰면 안 된다
+        return requests.get("https://api.github.com/repos/" + repo, timeout=20).json()["size"] / 1024
+    except (requests.RequestException, ValueError, KeyError, TypeError) as e:
+        print("저장소 크기 확인 실패: %s" % type(e).__name__)
+        return 0
+
+
+def find_problems(state, size_mb):
+    """사람이 손봐야 할 일. 없으면 빈 목록"""
+    problems = []
+    if state["watch"].get("new"):
+        problems.append("WCL에 새 레이드나 보스가 생겼습니다: " + ", ".join(state["watch"]["new"]))
+    if size_mb > REPO_LIMIT_MB:
+        problems.append("GitHub 저장소가 %dMB로 커져서 정리가 필요합니다." % size_mb)
+    days = [v[0] for v in state["lists"].values() if v[0]]
+    if days and time.time() // 86400 - min(days) > OLD_LIST_DAYS:
+        problems.append("일부 점수가 %d일 넘게 갱신되지 않았습니다." % OLD_LIST_DAYS)
+    for zone_id in BOSS_COUNT:
+        people, errors = rank_estimates(state, zone_id, spec_ranks(state, zone_id))
+        if not people:
+            problems.append("%s 점수를 추정할 자료가 모자랍니다." % ZONES[zone_id])
+        for group, (_, error) in errors.items():
+            if error > ERROR_LIMIT:
+                problems.append("%s %s의 추정 오차가 %.1f점으로 커졌습니다." % (ZONES[zone_id], group, error))
+    return problems
+
+
+def write_notice(problems, collected):
+    """새로 받은 것이 없으면 시각을 그대로 두어, 수집이 멈췄을 때 wow실행.bat이 알아챈다."""
+    stamp = str(int(time.time()))
+    if not collected and os.path.exists(NOTICE_FILE):
+        with open(NOTICE_FILE, encoding="utf-8") as f:
+            stamp = f.readline().strip()
+    write_atomic(NOTICE_FILE, [line + "\n" for line in [stamp] + problems])
+
+
 def main():
     state = load_state()
     before = len(zone_scores(state)) if can_estimate(state) else len(state["chars"])
@@ -655,6 +720,7 @@ def main():
     client = Client()
     try:
         client.wait_for_reset()
+        watch_zones(client, state)
         read_stars(client, state, counts)
         read_lists(client, state, counts)
         stars_db = client.rate["databasePointsSpentThisHour"]
@@ -694,6 +760,11 @@ def main():
         if people:
             print("::notice title=RANKS::%s 순위 목록으로 추정 %d명, 오차(평균) %s" % (ZONES[zone_id], len(people), ", ".join(
                 "%s %.1f -> %.1f" % (group, *e) for group, e in errors.items())))
+    size_mb = repo_size_mb()
+    problems = find_problems(state, size_mb)
+    write_notice(problems, not error and counts["pages"] + counts["reports"] > 0)
+    print("::notice title=HEALTH::저장소 %.0fMB, 아는 레이드 %d개, 알릴 일 %s" % (
+        size_mb, len(state["watch"].get("zones", {})), " / ".join(problems) or "없음"))
     if error:
         print("::error title=WCL::" + error)
         sys.exit(1)

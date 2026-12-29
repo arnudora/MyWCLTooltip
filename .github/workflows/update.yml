@@ -46,7 +46,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "actions@github.local"
-          git add -A -- Data.lua state.json
+          git add -A -- Data.lua state.json notice.txt
           git diff --cached --quiet && exit 0
           git commit -m "Auto-update WCL Data"
           git pull --rebase
