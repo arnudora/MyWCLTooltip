@@ -3,6 +3,8 @@
 - 대상은 Data.lua에 있는 이름 전부. 한 번에 일부씩, 확인한 지 오래된 사람부터 다시 본다.
 - 점수 계산식은 애드온 Gearscore_Forever(Modules/Score.lua)와 같다.
 - 아이템 레벨은 API에 빠진 것이 많아 게임 데이터 표(wago.tools, 핫픽스 포함)에서 읽어 item_levels.json에 둔다.
+- 블리자드 API 약관에 따라 받은 자료를 30일 넘게 두지 않는다: 25일 넘게 새로 받지 못한 점수와 전투정보실에서
+  사라진 캐릭터의 점수는 지우고, 결과는 과거 기록이 남지 않는 gear 브랜치에 올린다(gear.yml).
 - Gear.lua의 값: 점수 * 100 + 직업(1~9) * 10 + 특성 트리(1~3)
 """
 import csv
@@ -23,6 +25,7 @@ NAMESPACE = "profile-forever-kr"
 STATE_FILE, GEAR_FILE, LEVELS_FILE = "gear_state.json", "Gear.lua", "item_levels.json"
 REFRESH_HOURS = 20      # 하루에 한 번쯤 다시 본다
 MISSING_HOURS = 72      # 전투정보실에 없던 사람
+KEEP_HOURS = 24 * 25    # 이보다 오래된 점수는 지운다 (약관의 한도는 30일)
 LEVELS_HOURS = 24 * 7   # 모르는 아이템이 없어도 표를 새로 받는 간격
 MAX_NAMES = int(os.environ.get("MAX_NAMES", "4500"))  # 한 사람에 두 번 요청. API 한도는 시간당 36,000번
 MAX_SECONDS = 420
@@ -128,6 +131,11 @@ def write(path, text):
     os.replace(path + ".tmp", path)
 
 
+def drop_old(state, now):
+    """받은 지 KEEP_HOURS가 지난 점수를 지운다. 세 번째 값이 있으면 그것이 점수를 받은 시각이다"""
+    return {n: [v[0], 0] if v[1] and now - v[-1 if len(v) > 2 else 0] >= KEEP_HOURS else v for n, v in state.items()}
+
+
 def dump_lines(table):
     rows = ("%s:%s" % (json.dumps(k, ensure_ascii=False), json.dumps(v, separators=(",", ":"))) for k, v in sorted(table.items()))
     return "{\n" + ",\n".join(rows) + "\n}\n"
@@ -172,7 +180,7 @@ def main():
         names = set(re.findall(r'^\s*\["([^"\\]+)"\] = \{', f.read(), re.M))
     if len(names) < 1000:
         sys.exit("Data.lua에서 이름을 읽지 못함")
-    state = load(STATE_FILE, {})        # 이름 → [확인한 시각(시간 단위), 값(없으면 0)]
+    state = load(STATE_FILE, {})        # 이름 → [확인한 시각(시간 단위), 값(없으면 0), 값을 받은 시각(확인한 시각과 다를 때만)]
     saved = load(LEVELS_FILE, {"hour": 0, "levels": {}})
     if now - saved["hour"] >= LEVELS_HOURS:
         try:
@@ -182,7 +190,7 @@ def main():
     levels = saved["levels"]
 
     def due(name):
-        hour, value = state.get(name, (0, 0))
+        hour, value = state.get(name, (0, 0))[:2]
         return now - hour >= (REFRESH_HOURS if value or not hour else MISSING_HOURS)
     todo = sorted((n for n in names if due(n)), key=lambda n: (state.get(n, (0, 0))[0], n))
     print("이름 %d명, 볼 사람 %d명" % (len(names), len(todo)))
@@ -216,7 +224,7 @@ def main():
             result = answer         # 다음 실행 때 다시 본다
         elif answer is None:
             result = "전투정보실에 없음"
-            state[name] = [now, state.get(name, (0, 0))[1]]
+            state[name] = [now, 0]
         else:
             items, (class_name, tree) = answer
             try:
@@ -224,7 +232,8 @@ def main():
                 state[name], result = [now, value], "점수 계산"
             except UnknownItem:
                 result = "모르는 아이템"
-                state[name] = [now, state.get(name, (0, 0))[1]]
+                old = state.get(name, (0, 0))
+                state[name] = [now, old[1], old[-1 if len(old) > 2 else 0]] if old[1] else [now, 0]
             except Exception as e:
                 result = "error " + type(e).__name__
         counts[result] = counts.get(result, 0) + 1
@@ -232,11 +241,11 @@ def main():
     if answers and not any(isinstance(a, tuple) for _, a in answers) and len(answers) > 100:
         sys.exit("아무도 받지 못해 저장하지 않음")
 
-    state = {n: v for n, v in state.items() if n in names}
+    state = drop_old({n: v for n, v in state.items() if n in names}, now)
     known = {n: v[1] for n, v in state.items() if v[1] >= MIN_SCORE * 100}
     write(LEVELS_FILE, dump_lines(saved["levels"]).join(('{"hour":%d,"levels":' % saved["hour"], "}\n")))
     write(STATE_FILE, dump_lines(state))
-    write(GEAR_FILE, "WCLTooltipGear = {\n" + "".join('["%s"]=%d,\n' % kv for kv in sorted(known.items())) + "}\n")
+    write(GEAR_FILE, "WCLTooltipGear = {\n-- Source: Blizzard Entertainment (Battle.net Game Data / Profile API)\n" + "".join('["%s"]=%d,\n' % kv for kv in sorted(known.items())) + "}\n")
     print("점수를 아는 사람 %d명" % len(known))
 
 

@@ -30,18 +30,26 @@ jobs:
 
       - run: pip install requests
 
+      # 결과는 gear 브랜치에만 둔다. 받지 못하면 여기서 멈춘다(빈 자료로 덮어쓰지 않도록)
+      - name: Get the last result
+        run: |
+          git fetch -q --depth=1 origin gear
+          git checkout -q FETCH_HEAD -- Gear.lua gear_state.json item_levels.json
+
       - name: Collect gear
         env:
           BNET_CLIENT_ID: ${{ secrets.BNET_CLIENT_ID }}
           BNET_CLIENT_SECRET: ${{ secrets.BNET_CLIENT_SECRET }}
         run: python update_gear.py
 
-      - name: Commit and push data
+      # 커밋 하나로 통째로 갈아 끼운다. 블리자드 API 약관(30일 넘게 보관 금지) 때문에 과거 기록을 남기지 않는다
+      - name: Replace the gear branch
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "actions@github.local"
-          git add -A -- Gear.lua gear_state.json item_levels.json
-          git diff --cached --quiet && exit 0
-          git commit -qm "Auto-update gear scores"
-          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          git checkout -q --orphan gear-new
+          git read-tree --empty
+          git add -f -- Gear.lua gear_state.json item_levels.json
+          git commit -qm "Latest gear scores"
+          for i in 1 2 3; do git push -q --force origin HEAD:refs/heads/gear && exit 0; sleep 5; done
           exit 1
