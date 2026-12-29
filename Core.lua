@@ -227,12 +227,18 @@ local function GetArmoryGear(guid, name)
     return math.floor(value / 100), spec, class
 end
 
--- 유저의 점수, 특성, 직업("PRIEST"). Gearscore_Forever가 기록한(살펴봤거나 공유받은) 것이 먼저고,
--- 없으면 전체 이름으로 전투정보실 값을 찾는다. 둘 다 없으면 nil
+-- 직접 본 지 3일이 넘으면 절반 가까이가 장비를 올린 뒤였다(2026-12-29, 101명)
+local OLD_RECORD = 3 * 24 * 60 * 60
+
+-- 유저의 점수, 특성, 직업("PRIEST"). Gearscore_Forever가 기록한(살펴봤거나 공유받은) 것이 먼저다.
+-- 기록이 없거나 점수를 모르거나 오래됐으면 전체 이름으로 전투정보실 값을 찾고, 그것도 없으면 있는 기록을 쓴다.
 function ns.GetGearAndSpec(guid, name)
     local saved = GearscoreForeverDB
     local player = me and me.guid == guid and me or saved and saved.players and saved.players[guid]
-    if not player then return GetArmoryGear(guid, name) end
+    if not player or not player.s or player.t and time() - player.t > OLD_RECORD then
+        local score, spec, class = GetArmoryGear(guid, name)
+        if score or not player then return score, spec, class end
+    end
     local spec = SPECS[player.c] and SPECS[player.c][player.tr] -- tr: 점수를 가장 많이 준 트리
     if player.c == "DRUID" and player.tr == 2 then spec = GetFeralSpec(guid) or spec end
     return player.s, spec, player.c
