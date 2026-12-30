@@ -388,7 +388,9 @@ def zone_scores(state):
             zones = state["chars"].get(name, {})
             scores = zones.get(str(zone_id))
             star = state["stars"].get(name, {}).get(str(zone_id))
-            if star and star[0] is not None and not unusable(state, name, zone_id, ranks):
+            # FIRST는 사이트에 나온 값과 같게 보여준다. 총점이 늦게 반영되어도 추정으로 바꾸지 않는다
+            skip = wrong_metric if name == FIRST else unusable
+            if star and star[0] is not None and not skip(state, name, zone_id, ranks):
                 result.setdefault(name, {})[key] = star[0]
             elif name in single:
                 value, real = single[name]
