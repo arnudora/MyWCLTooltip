@@ -3494,7 +3494,7 @@ WCLTooltipData = {
     ["기도 아멘"] = { hyjalEst = 91.1, barrowEst = 72.8, onyxiaEst = 57.7 },
     ["기도하는 고양이"] = { hyjalEst = 87.5, barrowEst = 58.4, onyxiaEst = 49.4 },
     ["기도하면 힐줌"] = { onyxiaEst = 21.3 },
-    ["기루 사제"] = { hyjal = 87.6, barrowEst = 86.1, onyxia = 81.9 },
+    ["기루 사제"] = { hyjal = 87.6, barrow = 87.1, onyxia = 81.9 },
     ["기름도적 띠라카"] = { hyjalEst = 98.6, barrowEst = 95.1, onyxiaEst = 99.4 },
     ["기리 보이"] = { barrowEst = 26.3 },
     ["기린토 마법사"] = { hyjalEst = 35.5, barrowEst = 29.0, onyxiaEst = 49.1 },
