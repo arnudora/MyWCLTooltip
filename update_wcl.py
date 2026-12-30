@@ -34,6 +34,12 @@ FIRST_LOOKUPS = 30      # 추정에 쓸 값이 모자랄 때
 LOOKUP_BATCH = 10
 LOOKUP_COST = 5         # 올스타 값 하나에 드는 DB 포인트
 LOOKUP_DAYS = 7         # 이보다 오래된 올스타 값은 다시 받는다
+# 만든 사람의 캐릭터. 사이트가 올스타를 하루 한 번(한국 시간 오후 4시쯤) 다시 계산하므로 그 뒤와 예비로 새벽에, 다른 사람보다 먼저 묻는다.
+# 그 실행에서 물을 수(LOOKUPS_PER_RUN)를 나눠 쓰므로 순위 목록에 쓰는 포인트는 그대로다.
+FIRST = "기루 사제"
+FIRST_HOURS = (8, 20)   # UTC. 한국 시간 오후 5시, 새벽 5시
+FIRST_TRIES = 2         # 값이 오지 않으면 다음 실행에서 이만큼까지 묻는다
+FIRST_LOG = 60          # 점수가 바뀐 시각을 이만큼 남긴다
 CLASSES = {2: "Druid", 3: "Hunter", 4: "Mage", 6: "Paladin", 7: "Priest", 8: "Rogue", 9: "Shaman", 10: "Warlock", 11: "Warrior"}
 HEALER_SPECS = {"Holy", "Discipline", "Restoration"}
 NEIGHBORS = 9           # 추정할 때 참고하는 사람 수
@@ -160,7 +166,7 @@ class Client:
 
 
 def load_state():
-    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "lists": {}, "tops": {}, "watch": {}}
+    state = {"cursor": 0, "chars": {}, "queue": {}, "done": {}, "stars": {}, "runs": {}, "points": {}, "lists": {}, "tops": {}, "watch": {}, "first": {}}
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
             state.update(json.load(f))
@@ -178,7 +184,7 @@ def save_state(state):
     def dump(x):
         return json.dumps(x, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     out = ['{\n"cursor":%d' % state["cursor"]]
-    for section in ("chars", "done", "lists", "points", "queue", "runs", "stars", "tops", "watch"):
+    for section in ("chars", "done", "first", "lists", "points", "queue", "runs", "stars", "tops", "watch"):
         rows = ",\n".join("%s:%s" % (dump(k), dump(v)) for k, v in sorted(state[section].items()))
         out.append(',\n"%s":{\n%s\n}' % (section, rows))
     out.append("\n}\n")
@@ -191,7 +197,7 @@ def lua_string(s):
 
 def zone_total(zones, zone_id):
     """안 잡은 보스를 0점으로 친 레이드 평균. 비슷한 사람을 찾는 기준이다."""
-    return sum(zones.get(str(zone_id), {}).values()) / BOSS_COUNT[zone_id]
+    return sum(zones.get(str(zone_id), {}).values()) / BOSS_COUNT.get(zone_id, 1)
 
 
 def wrong_metric(state, name, zone_id, ranks=()):
@@ -494,6 +500,37 @@ def apply_report(state, rankings):
     return last_fight
 
 
+def first_slot():
+    """FIRST를 물을 시각 가운데 가장 최근에 지난 것 (1970년부터 센 시간)"""
+    hour = int(time.time() // 3600)
+    today = hour // 24 * 24
+    return max(h for h in (today + day + at for day in (-24, 0) for at in FIRST_HOURS) if h <= hour)
+
+
+def first_lookups(state):
+    """지금 물어야 할 FIRST의 레이드. zones에는 레이드마다 [마지막으로 물은 차례, 물은 횟수, 값이 왔는지]를 적어 둔다."""
+    picks = []
+    for zone_id in ZONES:
+        slot, tries, got = state["first"].get("zones", {}).get(str(zone_id), [0, 0, False])
+        if slot != first_slot() or (not got and tries < FIRST_TRIES):
+            picks.append((FIRST, zone_id, main_metric(state, FIRST, zone_id, spec_ranks(state, zone_id))))
+    return picks
+
+
+def note_first(state, zone_id, star):
+    """물은 결과를 적고, 점수가 바뀌었으면 그 시각(한국 시간)도 남긴다."""
+    zones = state["first"].setdefault("zones", {})
+    slot, tries, _ = zones.get(str(zone_id), [0, 0, False])
+    zones[str(zone_id)] = [first_slot(), tries + 1 if slot == first_slot() else 1, bool(star)]
+    if not star:
+        return
+    log = state["first"].setdefault("log", [])
+    value = [ZONES[zone_id], round(star["rankPercent"], 2), round(star.get("points") or 0, 1)]
+    if next((row[1:] for row in reversed(log) if row[1] == value[0]), None) != value:
+        log.append([time.strftime("%Y-%m-%d %H:%M", time.gmtime(time.time() + 9 * 3600))] + value)
+        del log[:-FIRST_LOG]
+
+
 def pick_lookups(state):
     """값을 받은 뒤 보스 기록이 오른 사람, 아직 값이 없는 사람, 오래된 값 순서로 고른다.
     새로 받을 사람은 골고루 섞고 두 레이드를 번갈아 고른다."""
@@ -504,7 +541,7 @@ def pick_lookups(state):
     for zone_id in BOSS_COUNT:
         zone_picks = []
         for name, zones in state["chars"].items():
-            if zones.get(str(zone_id)):
+            if zones.get(str(zone_id)) and name != FIRST:  # FIRST는 first_lookups가 고른다
                 star = state["stars"].get(name, {}).get(str(zone_id))
                 if not star:
                     order = 1
@@ -523,12 +560,13 @@ def pick_lookups(state):
     for zone_id in BOSS_COUNT:
         spots = [i for i, pick in enumerate(chosen) if pick[1] == zone_id]
         others = [(zlib.crc32(name.encode()), name) for name in ranks[zone_id]
-                  if not state["chars"].get(name, {}).get(str(zone_id))
+                  if name != FIRST and not state["chars"].get(name, {}).get(str(zone_id))
                   and today - state["stars"].get(name, {}).get(str(zone_id), [0, 0])[1] >= LOOKUP_DAYS]
         if len(spots) > 1 and others:
             name = min(others)[1]
             chosen[spots[-1]] = (name, zone_id, main_metric(state, name, zone_id, ranks[zone_id]))
-    return chosen
+    first = first_lookups(state)
+    return first + chosen[:max(count - len(first), 0)]
 
 
 def best_star(ranking):
@@ -579,6 +617,10 @@ def read_stars(client, state, counts):
                 continue
             if star:
                 keep_points(state, name, zone_id, chars["c%d" % i])
+            if name == FIRST:
+                note_first(state, zone_id, star)
+                if not star:  # 받아 둔 값을 지우지 않는다
+                    continue
             total = round(zone_total(state["chars"].get(name, {}), zone_id), 2)
             state["stars"].setdefault(name, {})[str(zone_id)] = [None if pct is None else round(pct, 2), today, total]
             counts["stars"] += 1
@@ -760,6 +802,7 @@ def main():
         if people:
             print("::notice title=RANKS::%s 순위 목록으로 추정 %d명, 오차(평균) %s" % (ZONES[zone_id], len(people), ", ".join(
                 "%s %.1f -> %.1f" % (group, *e) for group, e in errors.items())))
+    print("::notice title=FIRST::%s" % json.dumps(state["first"], ensure_ascii=False))
     size_mb = repo_size_mb()
     problems = find_problems(state, size_mb)
     write_notice(problems, not error and counts["pages"] + counts["reports"] > 0)
