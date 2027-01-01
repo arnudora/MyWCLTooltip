@@ -5,7 +5,7 @@
 - 아이템 레벨은 API에 빠진 것이 많아 게임 데이터 표(wago.tools, 핫픽스 포함)에서 읽어 item_levels.json에 둔다.
 - 블리자드 API 약관에 따라 받은 자료를 30일 넘게 두지 않는다: 25일 넘게 새로 받지 못한 점수와 전투정보실에서
   사라진 캐릭터의 점수는 지우고, 결과는 과거 기록이 남지 않는 gear 브랜치에 올린다(gear.yml).
-- Gear.lua의 값: 점수 * 100 + 직업(1~9) * 10 + 특성 트리(1~3)
+- Gear.lua의 값: 점수 * 100 + 직업(1~9) * 10 + 특성 트리(1~3). 야성 드루이드는 탱이면 4, 딜이면 5, 모르면 2
 """
 import csv
 import io
@@ -44,6 +44,15 @@ TREES = {
     "고통": ("WARLOCK", 1), "악마": ("WARLOCK", 2), "파괴": ("WARLOCK", 3),
     "조화": ("DRUID", 1), "야성": ("DRUID", 2), "회복": ("DRUID", 3),
 }
+# 야성 드루이드의 탱/딜. Core.lua와 같은 기준이다: 장비를 먼저 보고, 애매하면 딜 특성만 찍은 사람만 딜로 본다.
+# 로그가 한쪽 역할뿐인 328명으로 확인했다(2027-01-01): 딜이라고 한 135명 중 133명, 탱이라고 한 163명 중 128명이 맞았다
+FERAL = ("DRUID", 2)
+BEAR, CAT = 4, 5
+BEAR_TALENTS = {"자연의 반응력", "두꺼운 가죽", "원시 이빨"}
+CAT_TALENTS = {"힘의 전환", "포식자의 절제"}
+BEAR_DEFENSE, CAT_DEFENSE, MIN_DAMAGE, MIN_ITEMS = 25, 15, 100, 12
+FERAL_SINCE = 499665    # 이 시각(시간 단위) 전에 본 야성은 탱/딜을 모르므로 곧바로 다시 본다
+
 PALADIN_HOLY = 594  # "신성"은 성기사와 사제 둘 다 있어 번호로 구분한다
 
 SLOTS = {"HEAD": 1, "CHEST": 1, "LEGS": 1, "MAIN_HAND": 1, "OFF_HAND": 1, "SHOULDER": .75, "WAIST": .75, "FEET": .75,
@@ -104,6 +113,31 @@ def main_tree(body):
             return ("PALADIN" if spec["id"] == PALADIN_HOLY else "PRIEST"), (1 if spec["id"] == PALADIN_HOLY else 2)
         return TREES.get(spec["name"])
     return None
+
+
+def feral_role(items, body):
+    """야성 드루이드의 역할: BEAR, CAT, 모르면 2"""
+    worn = [i for i in items if i["slot"]["type"] in SLOTS]
+    if len(worn) < MIN_ITEMS:
+        return 2
+    total = {}
+    for item in worn:
+        for stat in item.get("stats") or []:
+            kind = stat["type"]["type"]
+            total[kind] = total.get(kind, 0) + stat["value"]
+    defense, stamina = total.get("DEFENSE_SKILL_RATING", 0), total.get("STAMINA", 0)
+    damage = total.get("STRENGTH", 0) + total.get("AGILITY", 0)
+    if damage < MIN_DAMAGE:     # 주문 장비
+        return 2
+    if defense <= CAT_DEFENSE and stamina < damage:
+        return CAT
+    talents = {((t.get("spell_tooltip") or {}).get("spell") or {}).get("name")
+               for g in body.get("specialization_groups") or [] if g.get("is_active")
+               for s in g.get("specializations") or [] for t in s.get("talents") or [] if t.get("talent_rank")}
+    only_cat = bool(talents & CAT_TALENTS) and not talents & BEAR_TALENTS
+    if defense >= BEAR_DEFENSE:
+        return 2 if only_cat else BEAR
+    return CAT if only_cat else 2
 
 
 def fetch_levels():
@@ -170,7 +204,10 @@ class Client:
         gear = self.get(path + "/equipment")
         if not gear or not gear.get("equipped_items"):
             return None
-        tree = main_tree(self.get(path + "/specializations") or {})
+        body = self.get(path + "/specializations") or {}
+        tree = main_tree(body)
+        if tree == FERAL:
+            tree = ("DRUID", feral_role(gear["equipped_items"], body))
         return tree and (gear["equipped_items"], tree)
 
 
@@ -191,6 +228,8 @@ def main():
 
     def due(name):
         hour, value = state.get(name, (0, 0))[:2]
+        if value % 100 == 92 and hour < FERAL_SINCE:
+            return True
         return now - hour >= (REFRESH_HOURS if value or not hour else MISSING_HOURS)
     todo = sorted((n for n in names if due(n)), key=lambda n: (state.get(n, (0, 0))[0], n))
     print("이름 %d명, 볼 사람 %d명" % (len(names), len(todo)))
