@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - update_gear.py
+      - make_web.py
       - .github/workflows/gear.yml
 
 permissions:
@@ -42,6 +43,11 @@ jobs:
           BNET_CLIENT_SECRET: ${{ secrets.BNET_CLIENT_SECRET }}
         run: python update_gear.py
 
+      # 웹페이지용 조각. 실패해도 기어스코어는 그대로 올린다
+      - name: Make web files
+        continue-on-error: true
+        run: python make_web.py
+
       # 커밋 하나로 통째로 갈아 끼운다. 블리자드 API 약관(30일 넘게 보관 금지) 때문에 과거 기록을 남기지 않는다
       - name: Replace the gear branch
         run: |
@@ -50,6 +56,7 @@ jobs:
           git checkout -q --orphan gear-new
           git read-tree --empty
           git add -f -- Gear.lua gear_state.json item_levels.json
+          if [ -d web ]; then git add -f -- web; fi
           git commit -qm "Latest gear scores"
           for i in 1 2 3; do git push -q --force origin HEAD:refs/heads/gear && exit 0; sleep 5; done
           exit 1
